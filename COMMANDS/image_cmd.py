@@ -1106,6 +1106,17 @@ def image_command(app, message):
         user_tags = []
         user_tags_text = ''
     url = _normalize_img_url(url)
+    # Twitter embed mirrors (vxtwitter.com, fixupx.com, fxtwitter.com,
+    # twittpr.com) -> canonical twitter.com: gallery-dl's twitter extractor
+    # does not recognise mirror hosts, so /img would find 0 media.
+    try:
+        from URL_PARSERS.normalizer import resolve_twitter_mirror_url
+        _twitter_mirror = resolve_twitter_mirror_url(url)
+        if _twitter_mirror != url:
+            logger.info(f"[IMG] Twitter mirror normalized: {url} -> {_twitter_mirror}")
+            url = _twitter_mirror
+    except Exception as _tm_err:
+        logger.warning(f"[IMG] Twitter mirror normalization skipped: {_tm_err}")
     # Normalize tags: remove duplicates while preserving order
     def _dedupe_tags_text(tags_text: str) -> str:
         try:

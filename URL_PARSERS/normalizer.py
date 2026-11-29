@@ -152,6 +152,47 @@ def strip_range_from_url(url: str) -> str:
     return result
 
 
+TWITTER_MIRROR_HOSTS = {
+    'vxtwitter.com': 'twitter.com',
+    'www.vxtwitter.com': 'www.twitter.com',
+    'fixupx.com': 'twitter.com',
+    'www.fixupx.com': 'www.twitter.com',
+    'fxtwitter.com': 'twitter.com',
+    'www.fxtwitter.com': 'www.twitter.com',
+    'twittpr.com': 'twitter.com',
+    'www.twittpr.com': 'www.twitter.com',
+}
+
+
+def resolve_twitter_mirror_url(url: str) -> str:
+    """Map Twitter/X embed-mirror hosts (vxtwitter.com, fixupx.com, fxtwitter.com,
+    twittpr.com) to canonical twitter.com hosts without changing the rest of the
+    URL (issue: /img on vxtwitter quote-tweets found 0 media).
+
+    api.fxtwitter.com is intentionally NOT included: it is the JSON API host,
+    not a user-facing mirror. Hosts are matched exactly (dot-boundary), so
+    evil-vxtwitter.com stays untouched. Defensive: any exception returns the
+    original URL.
+    """
+    if not isinstance(url, str) or not url:
+        return url
+    try:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or '').lower()
+        replacement = TWITTER_MIRROR_HOSTS.get(hostname)
+        if replacement is None:
+            return url
+        authority = parsed.netloc
+        userinfo, separator, hostport = authority.rpartition('@')
+        _host, colon, port = hostport.partition(':')
+        new_authority = (userinfo + separator if separator else '') + replacement + colon + port
+        result = url.replace(authority, new_authority, 1)
+        logger.info(f"resolve_twitter_mirror_url: '{url}' -> '{result}'")
+        return result
+    except ValueError:
+        return url
+
+
 def resolve_facebook_share_url(url: str) -> str:
     """Resolve Facebook /share/v/, /share/r/, /share/<id>/ and fb.watch redirect
     URLs to canonical video URLs that yt-dlp can extract (issue #392).

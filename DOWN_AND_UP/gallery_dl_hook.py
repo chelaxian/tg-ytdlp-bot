@@ -502,6 +502,8 @@ def get_image_info(url: str, user_id=None, use_proxy: bool = False):
             "mode": "info",
         },
     }
+    for _sub, _opts in _twitter_cfg_extras(url).items():
+        config["extractor"][_sub] = dict(_opts)
 
     # cookies / proxy
     config = _prepare_user_cookies_and_proxy(url, user_id, use_proxy, config)
@@ -855,6 +857,32 @@ def _is_instagram_url(url: str) -> bool:
     return hostname.endswith('.instagram.com') or hostname.endswith('.instagr.am')
 
 
+def _is_twitter_url(url: str) -> bool:
+    """Exact dot-boundary Twitter/X host check (twitter.com, x.com and their
+    www/mobile subdomains); substrings elsewhere in the URL do not match."""
+    try:
+        from urllib.parse import urlparse
+        hostname = (urlparse(url).hostname or '').lower()
+    except Exception:
+        return False
+    if hostname in ('twitter.com', 'x.com', 'mobile.twitter.com'):
+        return True
+    return hostname.endswith('.twitter.com') or hostname.endswith('.x.com')
+
+
+def _twitter_cfg_extras(url: str) -> dict:
+    """gallery-dl extractor.twitter options for Twitter/X URLs.
+
+    ``quoted=True`` makes the twitter extractor descend into quoted tweets:
+    a quote-tweet without its own media would otherwise yield "No results"
+    (media lives only in the quoted tweet), and the /img pipeline would
+    download 0 items. Returned dict is merged into config['extractor'].
+    """
+    if not _is_twitter_url(url):
+        return {}
+    return {'twitter': {'quoted': True}}
+
+
 def get_total_media_count(url: str, user_id=None, use_proxy: bool = False) -> int | None:
     """
     Estimate total media count using gallery-dl extractor to get all media (images + videos).
@@ -866,6 +894,7 @@ def get_total_media_count(url: str, user_id=None, use_proxy: bool = False) -> in
             "retries": 3,
         }
     }
+    cfg["extractor"].update(_twitter_cfg_extras(url))
     cfg = _prepare_user_cookies_and_proxy(url, user_id, use_proxy, cfg)
     try:
         with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
@@ -1187,6 +1216,8 @@ def download_image_range(url: str, range_expr: str, user_id=None, use_proxy: boo
             **({"image-range": range_expr} if _is_vk_album(url) else {}),
         },
     }
+    for _sub, _opts in _twitter_cfg_extras(url).items():
+        config["extractor"][_sub] = dict(_opts)
     # Set output directory if provided
     if output_dir:
         try:
@@ -1196,7 +1227,6 @@ def download_image_range(url: str, range_expr: str, user_id=None, use_proxy: boo
         # Gallery-dl uses 'output' and 'base-directory' keys (not in extractor)
         config["output"] = {"directory": [output_dir]}
         config["base-directory"] = output_dir
-    # Check if this is VK URL - cookies are optional
     is_vk_url = False
     try:
         from urllib.parse import urlparse
@@ -1646,7 +1676,9 @@ def download_image_range_cli(url: str, range_expr: str, user_id=None, use_proxy:
         logger.error(f"Invalid range expression: '{range_expr}'. Expected 'start-end' or 'start-' format.")
         return False
 
-    cfg = {"extractor": {"timeout": 30, "retries": 3}}
+    cfg: dict = {"extractor": {"timeout": 30, "retries": 3}}
+    for _sub, _opts in _twitter_cfg_extras(url).items():
+        cfg["extractor"][_sub] = dict(_opts)
     # Scope outputs to a specific run directory if provided
     if output_dir:
         try:
