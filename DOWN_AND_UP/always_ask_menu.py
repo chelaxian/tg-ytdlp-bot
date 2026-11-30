@@ -7804,7 +7804,40 @@ def askq_callback_logic(app, callback_query, data, original_message, url, tags_t
                 info = cached_info
                 logger.info(f"✅ [OPTIMIZATION] Using cached video info for size determination")
             else:
-                info = get_video_formats(url, user_id, cookies_already_checked=True)
+                try:
+                    info = get_video_formats(url, user_id, cookies_already_checked=True)
+                except Exception as meta_e:
+                    # get_video_formats() re-raises unclassified yt-dlp errors (geo
+                    # block after the proxy retry, extractor breakage, ...). Before this
+                    # guard the exception escaped askq_callback_logic and ended as a bare
+                    # [HANDLER-CRASH] with no user reply (DE log audit 2026-11-30: 720p tap on
+                    # a geo-blocked video). Report it the way ask_quality_menu does: localized
+                    # category text for the user, classified note or LOG_EXCEPTION for the log.
+                    meta_error = str(meta_e)
+                    _meta_category = _classify_ask_error(meta_error, url)
+                    if _meta_category:
+                        logger.warning(f"askq quality callback metadata error for user {user_id} [{_meta_category}]: {meta_error}")
+                    else:
+                        logger.error(f"askq quality callback metadata error for user {user_id}: {meta_error}")
+                    _meta_text = _ask_error_message(user_id, _meta_category)
+                    if not _meta_text:
+                        from HELPERS.logger import sanitize_error_message
+                        _meta_text = (
+                            f"{safe_get_messages(user_id).ALWAYS_ASK_ERROR_RETRIEVING_VIDEO_INFO_MSG}\n"
+                            f"<blockquote>{safe_get_messages(user_id).ALWAYS_ASK_ERROR_RETRIEVING_VIDEO_INFO_SHORT_MSG}</blockquote>\n"
+                            f"\n<code>{sanitize_error_message(meta_error)}</code>\n"
+                            f"\n{safe_get_messages(user_id).ALWAYS_ASK_TRY_CLEAN_COMMAND_MSG}"
+                        )
+                    try:
+                        safe_send_message(user_id, _meta_text, parse_mode=enums.ParseMode.HTML, message=original_message)
+                    except Exception as send_e:
+                        logger.warning(f"Failed to send metadata error to user {user_id}: {send_e}")
+                    _meta_log = safe_get_messages(user_id).ALWAYS_ASK_MENU_ERROR_LOG_MSG.format(url=url, error=meta_error)
+                    if _meta_category:
+                        send_to_logger(original_message, f"[{_meta_category}] {_meta_log}")
+                    else:
+                        log_error_to_channel(original_message, _meta_log, url)
+                    return
                 logger.info(f"⚠️ [OPTIMIZATION] Had to fetch video info for size determination")
             formats = info.get('formats', [])
             
