@@ -785,8 +785,12 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
         # Register the directory as in use for the whole task (issues #385, #451):
         # video and audio of the same URL share downloads/<url>, and a user may
         # run several downloads at once; nobody may pre-clean or rmtree it now.
-        from HELPERS.filesystem_hlp import acquire_download_dir, release_download_dir, is_directory_protected
+        from HELPERS.filesystem_hlp import acquire_download_dir, release_download_dir, is_directory_protected, fork_download_dir_if_busy
         _other_users_of_dir = acquire_download_dir(user_folder)
+        # A second task on the same URL (double tap / two qualities in a row) must not
+        # share the outtmpl with the first one: it would hit "[Errno 2]" when the sibling
+        # renames the .part away (DE 2026-12-01). Busy directory -> own sibling directory.
+        user_folder = fork_download_dir_if_busy(user_folder, _other_users_of_dir)
         _registered_download_dir = user_folder
 
         # Pre-cleanup: remove all media files from unique download directory before starting
