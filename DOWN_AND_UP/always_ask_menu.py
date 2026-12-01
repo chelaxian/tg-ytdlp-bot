@@ -3512,6 +3512,16 @@ def askq_callback(app, callback_query):
             logger.info("Detected playlist, using down_and_up")
             _, video_start_with, video_end_with, playlist_name, _, _, tag_error = extract_url_range_tags(original_text)
             video_count = range_count(video_start_with, video_end_with)
+            # A pinned audio-only format (askq|other_id|140 etc.) must take the audio
+            # path on a playlist too: the video path discards .m4a as unsupported
+            # (issue #579). Same decision the single-video branch already makes.
+            if _pinned_playlist_format_is_audio(user_id, url, format_id):
+                logger.info("Detected playlist + pinned audio-only format, using down_and_audio")
+                delete_processing_message(app, user_id, proc_msg)
+                download_sections = load_trim_sections(user_id, url, clear_after_use=False)
+                down_and_audio(app, original_message, url, tags_text, quality_key=format_id, playlist_name=playlist_name, video_count=video_count, video_start_with=video_start_with, format_override=format_id, cookies_already_checked=True, cached_video_info=None, download_sections=download_sections)
+                logger.info("Download process initiated successfully")
+                return
             # see the generic quality branch: the downloader re-parses message.text
             try:
                 if original_message.text is not None:
@@ -7972,6 +7982,31 @@ def askq_callback_logic(app, callback_query, data, original_message, url, tags_t
     # Load trim sections if available (don't clear yet - will be cleared in down_and_up_with_format)
     download_sections = load_trim_sections(user_id, url, clear_after_use=False)
     down_and_up_with_format(app, original_message, url, fmt, tags_text, quality_key=quality_key, proc_msg=proc_msg, download_sections=download_sections)
+
+def _pinned_playlist_format_is_audio(user_id, url, format_id):
+    """True when a format pinned via askq|other_id|<id> is an audio-only stream.
+
+    Playlist branch of askq_callback used to send every pinned format to
+    down_and_up, whose video_extensions never contain .m4a/.webm/.opus: each
+    entry was downloaded and then discarded as "No video or .part files found"
+    (issue #579; DE 2026-12-01 06:10-06:12 UTC, 9 entries, LOG_EXCEPTION x9).
+    The single-video branch already routes audio_only to down_and_audio via
+    analyze_format_type(); this is the same decision for the playlist branch,
+    taken from the cached ask_formats.json only (no network).
+    """
+    try:
+        if not format_id:
+            return False
+        info = load_ask_info(user_id, url)
+        if not isinstance(info, dict):
+            return False
+        for f in info.get("formats") or []:
+            if isinstance(f, dict) and str(f.get("format_id")) == str(format_id):
+                return analyze_format_type(f) == "audio_only"
+    except Exception as e:
+        logger.warning(f"_pinned_playlist_format_is_audio: check failed for format {format_id}: {e}")
+    return False
+
 
 def analyze_format_type(format_info):
     """
