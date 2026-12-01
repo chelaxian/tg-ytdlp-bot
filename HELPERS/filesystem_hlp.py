@@ -631,6 +631,52 @@ def release_download_dir(path):
             _ACTIVE_DOWNLOAD_DIRS[key] = count - 1
 
 
+
+
+def fork_download_dir_if_busy(download_dir, other_users, _max_tries=64):
+    """Give a task that found its directory already busy a directory of its own.
+
+    acquire_download_dir() tells the caller how many OTHER in-flight tasks use
+    the same downloads/<url> directory (a double tap on an Always Ask quality
+    button, or two qualities chosen in a row). Sharing it lets two yt-dlp runs
+    write the same outtmpl: one renames the .part away and the other dies with
+    "FileNotFoundError: [Errno 2]" (DE 2026-12-01 16:57 and 17:47 UTC). The
+    registry only protected cleanup, never the download itself.
+
+    Returns ``download_dir`` unchanged when ``other_users == 0`` (the task is
+    alone). Otherwise it creates a sibling ``<name>-N`` (atomic mkdir with a
+    bounded retry, so concurrent forks cannot pick the same N), moves THIS
+    task's registration to the new directory and copies the small per-task
+    inputs the downloader reads from its own directory (cookie.txt,
+    ask_formats.json). The shared directory is left untouched for its owner.
+    """
+    if not download_dir or not other_users:
+        return download_dir
+    download_dir = os.fspath(download_dir)
+    base = download_dir.rstrip(os.sep)
+    new_dir = None
+    for i in range(1, max(1, int(_max_tries)) + 1):
+        candidate = f"{base}-{i}"
+        try:
+            os.mkdir(candidate)
+        except FileExistsError:
+            continue
+        new_dir = candidate
+        break
+    if new_dir is None:
+        logger.warning(f"fork_download_dir_if_busy: no free sibling for {download_dir}, sharing it")
+        return download_dir
+    release_download_dir(download_dir)
+    acquire_download_dir(new_dir)
+    for name in ("cookie.txt", "ask_formats.json"):
+        try:
+            src = os.path.join(download_dir, name)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(new_dir, name))
+        except OSError as e:
+            logger.warning(f"fork_download_dir_if_busy: could not copy {name}: {e}")
+    logger.info(f"Download directory busy with another in-flight task, using own directory: {new_dir}")
+    return new_dir
 def is_download_dir_in_use(path, include_children=True):
     """True if an in-flight download uses path (or, by default, a directory
     inside it, so that removing path would delete the active download)."""
