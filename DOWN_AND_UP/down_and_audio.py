@@ -405,6 +405,7 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
     did_proxy_retry = False
     did_cookie_retry = False
     did_live_from_start_retry = False
+    did_age_retry = False  # single web_creator attempt on YouTube age-gate; bounds the recursive retry
     did_format_fallback = False
     _audio_format_fallback = None  # Set by format fallback when 'ba' is unavailable
     did_local_file_retry = False  # single re-create-dir retry on ENOENT (issues #385, #451)
@@ -1090,7 +1091,7 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
 
         def try_download_audio(url, current_index):
             messages = safe_get_messages(message.chat.id)
-            nonlocal current_total_process, did_cookie_retry, did_proxy_retry, did_live_from_start_retry, did_format_fallback, _audio_format_fallback, is_hls, is_reverse_order, current_playlist_items_override, use_range_download, range_entries_metadata, unknown_error_message_sent, download_sections
+            nonlocal current_total_process, did_cookie_retry, did_proxy_retry, did_live_from_start_retry, did_age_retry, did_format_fallback, _audio_format_fallback, is_hls, is_reverse_order, current_playlist_items_override, use_range_download, range_entries_metadata, unknown_error_message_sent, download_sections
             nonlocal did_local_file_retry, last_audio_error
             download_format = _audio_format_fallback or format_override or 'ba'
             # (Re)create the download directory right before yt-dlp starts so a
@@ -1963,8 +1964,12 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
                     elif is_youtube_geo_error(error_text):
                         logger.info(f"Geo-error detected in audio but proxy retry already attempted, skipping")
                     
-                    # Age restriction retry с web_creator client
-                    if is_age_restriction_error(error_text):
+                    # Age restriction retry с web_creator client.
+                    # try_download_audio re-enters its own DownloadError handler below; without a
+                    # one-shot guard a video that stays age-gated recursed until RecursionError
+                    # (observed 2026-12-02: 939 nested retries in 12 min, then crash).
+                    if is_age_restriction_error(error_text) and not did_age_retry:
+                        did_age_retry = True
                         logger.info(f"YouTube age restriction detected in audio download for user {user_id}, attempting retry with web_creator client")
                         try:
                             import threading
@@ -2328,6 +2333,7 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
             did_cookie_retry = False
             did_proxy_retry = False
             did_live_from_start_retry = False
+            did_age_retry = False
             did_local_file_retry = False
             last_audio_error = ""
             unknown_error_message_sent = False  # Сбрасываем флаг для каждого нового элемента плейлиста
