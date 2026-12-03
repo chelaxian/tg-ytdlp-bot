@@ -21,7 +21,7 @@ from HELPERS.limitter import TimeFormatter, humanbytes, check_user
 from HELPERS.download_status import acquire_download_slot, set_active_download, clear_download_start_time, check_download_timeout, start_hourglass_animation, start_cycle_progress, progress_bar, playlist_errors, playlist_errors_lock, register_download_cancel_event, unregister_download_cancel_event
 from HELPERS.safe_messeger import safe_delete_messages, safe_edit_message_text, safe_forward_messages
 from HELPERS.filesystem_hlp import sanitize_filename, sanitize_filename_strict, create_directory, check_disk_space, cleanup_user_temp_files
-from HELPERS.ytdlp_errors import should_abort_retries, is_missing_local_file, classify_retryability, is_temporary_access_block
+from HELPERS.ytdlp_errors import should_abort_retries, is_missing_local_file, classify_retryability, is_temporary_access_block, is_user_cancelled
 from DATABASE.firebase_init import write_logs
 from URL_PARSERS.tags import generate_final_tags
 from services.stats_events import update_download_progress
@@ -1644,6 +1644,13 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
                 
                 error_text = str(e)
                 last_audio_error = error_text
+                # /clean during a download aborts the progress hook with
+                # "Download cancelled by user (/clean)": the user's own request,
+                # not a failure — no retries, no error message (log audit 2026-12-03).
+                if is_user_cancelled(error_text):
+                    logger.info(f"[CANCEL] Audio download of {url} aborted by /clean (user request), skipping item")
+                    down_and_audio._error_message_sent = True
+                    return None
                 logger.error(f"DownloadError: {error_text}")
                 
                 # Fallback: if 'ba' (best audio) format is not available, retry with
@@ -2175,6 +2182,10 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
             except Exception as e:
                 error_text = str(e)
                 last_audio_error = error_text
+                if is_user_cancelled(error_text):
+                    logger.info(f"[CANCEL] Audio download of {url} aborted by /clean (user request), skipping item")
+                    down_and_audio._error_message_sent = True
+                    return None
                 logger.error(f"Audio download attempt failed: {e}")
                 logger.debug(f"Error message for geo-check in audio: {error_text[:500]}")
                 

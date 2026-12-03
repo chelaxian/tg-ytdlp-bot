@@ -56,7 +56,7 @@ from URL_PARSERS.tags import extract_url_range_tags
 from HELPERS.fallback_helper import should_fallback_to_gallery_dl
 from HELPERS.upload_guard import timed_upload, UploadAlreadyInProgressError
 from HELPERS import daily_quota
-from HELPERS.ytdlp_errors import should_abort_retries, is_format_unavailable, is_missing_local_file, classify_retryability
+from HELPERS.ytdlp_errors import should_abort_retries, is_format_unavailable, is_missing_local_file, classify_retryability, is_user_cancelled
 
 # Get app instance for decorators
 app = get_app()
@@ -3092,6 +3092,16 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 return None
             except Exception as e:
                 error_message = str(e)
+                # /clean during a download raises "Download cancelled by user (/clean)"
+                # from the progress hook; yt-dlp re-raises it here. That is the
+                # user's own request, not a failure: do not run proxy/gallery-dl
+                # fallbacks for a cancelled item and do not report it as an error
+                # (log audit 2026-12-03: LOG_EXCEPTION 100540 "Some error occurred").
+                if is_user_cancelled(error_message):
+                    logger.info(f"[CANCEL] Download of {url} aborted by /clean (user request), skipping item")
+                    error_message = ""
+                    error_message_sent = True
+                    return None
                 logger.error(f"Attempt with format {ytdl_opts.get('format', 'default')} failed: {e}", exc_info=True)
                 logger.debug(f"Error message for geo-check: {error_message[:500]}")
                 
@@ -3469,6 +3479,10 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             if info_dict is None:
                 if not error_message:
                     error_message = f"[{download_stage}] Downloader produced no result (domain={urlparse(url).netloc}, last_result={result!r})"
+                if is_user_cancelled(error_message) or (not error_message and error_message_sent):
+                    # cancelled by the user via /clean: already handled quietly, not a download failure
+                    logger.info(f"[CANCEL] Skipping video {current_index} (download cancelled by user)")
+                    continue
                 logger.error(f"Download failed [stage={download_stage}, domain={urlparse(url).netloc}]: {error_message}")
                 # Send error message to user only on final failure
                 if error_message and not error_message_sent:
