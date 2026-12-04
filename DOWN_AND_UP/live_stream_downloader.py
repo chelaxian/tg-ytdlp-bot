@@ -1,4 +1,5 @@
 from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.ytdlp_errors import should_abort_retries
 # Live Stream Downloader
 # Downloads live streams in chunks by size and sends them immediately
 
@@ -919,6 +920,14 @@ def download_live_stream_chunked(
                 # If we've sent at least one chunk successfully, continue
                 # Otherwise, stop to avoid infinite loop
                 if successful_chunks == 0:
+                    # A deterministic yt-dlp failure (removed/private/rate-limited/
+                    # 4xx) cannot be fixed by the caller's cookie rotation: surface the
+                    # original error so the shared classifier stops the retries and the
+                    # user gets the localized reason instead of a generic "produced no
+                    # result" (DE 04.12.2026: 9 yt-dlp runs + 7 cookie sources per request).
+                    if isinstance(e, yt_dlp.utils.DownloadError) and should_abort_retries(str(e)):
+                        logger.warning(f"Live stream first chunk failed with a terminal error, not retrying: {str(e)[:200]}")
+                        raise
                     logger.error(f"No successful chunks yet, stopping after error")
                     # Перед выходом пробуем сохранить то, что уже есть, в кэш
                     try:
@@ -968,6 +977,14 @@ def download_live_stream_chunked(
         logger.info(f"Live stream download completed: {successful_chunks} chunks downloaded, total duration: {accumulated_duration}s")
         return successful_chunks > 0
         
+    except yt_dlp.utils.DownloadError as e:
+        # Terminal first-chunk failure re-raised by the chunk loop: let it
+        # through so the caller's shared classifier handles retries and the
+        # localized user message.
+        if should_abort_retries(str(e)):
+            raise
+        logger.error(f"Error in download_live_stream_chunked: {e}")
+        return False
     except Exception as e:
         logger.error(f"Error in download_live_stream_chunked: {e}")
         import traceback
