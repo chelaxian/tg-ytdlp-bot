@@ -40,6 +40,9 @@ PERMANENT_UNAVAILABLE_INDICATORS = (
     'does not exist', 'not exist',
     'no longer available', 'video unavailable', 'is unavailable', 'private video',
     "this content isn't available", 'this content is not available',
+    # yt-dlp "This video is not available" (live-flagged removed/private
+    # video; observed on DE 04.12.2026): not covered by 'is unavailable'.
+    'this video is not available',
     'removed for violating', 'terms of service', 'has been removed',
     # Premiere not started yet (issue #387)
     'premieres in', 'premieres on',
@@ -150,6 +153,7 @@ def is_permanent_unavailable(error_text):
     ambiguous = {
         'video unavailable', 'is unavailable',
         "this content isn't available", 'this content is not available',
+        'this video is not available',
     }
     if is_geo_block_error(low) and all(k in ambiguous for k in matches):
         return False
