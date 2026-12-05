@@ -1328,6 +1328,10 @@ def send_videos(
                 elif "Failed to decode" in error_str:
                     if not os.path.exists(video_abs_path):
                         logger.error(f"Failed to decode (else branch): file no longer exists on disk: {video_abs_path}")
+                        # Same UX as the two sibling branches above: tell the user
+                        # explicitly instead of returning None silently (DE 05.12.2026 01:05 UTC).
+                        from HELPERS.logger import send_error_to_user
+                        send_error_to_user(message, safe_get_messages(user_id).VIDEO_FILE_NOT_FOUND_MSG.format(filename=os.path.basename(video_abs_path)))
                         return _send_failed("file_vanished_failed_to_decode")
                     logger.warning(f"Failed to decode error in main handler, trying as document: {e}")
                     try:
