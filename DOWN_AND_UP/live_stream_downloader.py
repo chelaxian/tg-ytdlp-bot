@@ -752,8 +752,19 @@ def download_live_stream_chunked(
                     "-start is passed, but"
                 ]
                 
+                # "--live-from-start is passed, but there are no formats that can
+                # be downloaded from the start" means the stream is live but cannot
+                # be fetched from its beginning. The first time, let the dedicated
+                # --no-live-from-start retry below handle it; only a repeat after
+                # that retry is terminal (issue #562 retry storm stays bounded).
+                live_from_start_retry_pending = (
+                    isinstance(e, yt_dlp.utils.DownloadError)
+                    and "--live-from-start is passed, but there are no formats that can be downloaded from the start" in error_text
+                    and not did_live_from_start_retry
+                )
+
                 is_stream_ended = False
-                if isinstance(e, yt_dlp.utils.DownloadError):
+                if isinstance(e, yt_dlp.utils.DownloadError) and not live_from_start_retry_pending:
                     error_lower = error_text.lower()
                     for keyword in stream_ended_keywords:
                         if keyword.lower() in error_lower:
