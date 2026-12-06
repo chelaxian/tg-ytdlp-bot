@@ -1,3 +1,8 @@
+import os
+import sys
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 import unittest
 import ast
 import logging
@@ -18,7 +23,7 @@ class ImageRangeTests(unittest.TestCase):
         self.assertEqual(parse_img_range('3--1'), None)
 
     def test_real_command_parser_preserves_shorthand(self):
-        path = Path(__file__).parent / 'COMMANDS/image_cmd.py'
+        path = Path(__file__).parent.parent / 'COMMANDS/image_cmd.py'
         tree = ast.parse(path.read_text())
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'image_command')
         start = next(i for i, n in enumerate(fn.body) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'manual_range' for t in n.targets))
@@ -39,7 +44,7 @@ class ImageRangeTests(unittest.TestCase):
         self.assertEqual(plan_img_range(-1, None, 20, 3), (20, 18, True))
 
     def test_production_loop_requests_and_scans_reverse_in_order(self):
-        source = Path(__file__).parent / 'COMMANDS/image_cmd.py'
+        source = Path(__file__).parent.parent / 'COMMANDS/image_cmd.py'
         tree = ast.parse(source.read_text())
         command = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'image_command')
         reverse = next(n for n in ast.walk(command) if isinstance(n, ast.FunctionDef) and n.name == 'run_and_collect_reverse')

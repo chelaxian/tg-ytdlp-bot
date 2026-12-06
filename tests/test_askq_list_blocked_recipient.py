@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest.mock import MagicMock
 
-SRC = pathlib.Path(__file__).resolve().parent / 'DOWN_AND_UP/always_ask_menu.py'
+SRC = pathlib.Path(__file__).resolve().parent.parent / 'DOWN_AND_UP/always_ask_menu.py'
 
 
 class _Blocked(Exception):
