@@ -1611,6 +1611,7 @@ class Messages(object):
     PLAYLIST_VIDEOS_SENT_LOG_MSG = "Видео плейлиста отправлены: {sent}/{total} файлов (качество={quality}) пользователю {user_id}"
     UNKNOWN_ERROR_MSG = "❌ Неизвестная ошибка: {error}"
     SKIPPING_UNSUPPORTED_FILE_TYPE_MSG = "Пропуск неподдерживаемого типа файла в плейлисте по индексу {index}"
+    VIDEO_TOO_LONG_MSG = "❌ Это видео длиннее лимита бота в {max_hours} часов, поэтому оно пропущено (файл не скачан)."
     FFMPEG_NOT_FOUND_MSG = "❌ FFmpeg не найден. Пожалуйста, установите FFmpeg."
     CONVERSION_TO_MP4_FAILED_MSG = "❌ Конвертация в MP4 не удалась: {error}"
     EMBEDDING_SUBTITLES_WARNING_MSG = "⚠️ Встраивание субтитров может занять много времени (до 1 мин на 1 мин видео)!\n🔥 Начинаем вжигание субтитров..."
