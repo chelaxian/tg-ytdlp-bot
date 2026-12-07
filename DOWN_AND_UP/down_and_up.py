@@ -814,6 +814,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
         except Exception as _wait_err:
             logger.debug(f"Could not send the wait notice: {_wait_err}")
         return None
+    # Reason returned by the yt-dlp match_filter for the current item (see sanitize_and_filter)
+    match_filter_rejection = [None]
     try:
         # Check if there is a saved waiting time
         from HELPERS.safe_messeger import read_flood_wait_remaining, _write_flood_wait_file
@@ -1610,7 +1612,14 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 
                 # Then apply domain-specific filtering
                 if not is_no_filter_domain(url):
-                    return create_smart_match_filter(user_id=user_id, message=message)(info)
+                    reason = create_smart_match_filter(user_id=user_id, message=message)(info)
+                    if reason:
+                        # yt-dlp only prints the reason and skips the entry without
+                        # raising; remember it so the "no file found" branch can tell
+                        # the user the real cause (e.g. "Video too long") instead of
+                        # "unsupported file type" (DE log audit 2026-12-07).
+                        match_filter_rejection[0] = str(reason)
+                    return reason
                 else:
                     logger.info(f"Skipping domain filter for domain in NO_FILTER_DOMAINS: {url}")
                     return None  # Allow download
@@ -3294,6 +3303,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
         consecutive_no_videos_skips = 0
         MAX_CONSECUTIVE_NO_VIDEOS_SKIPS = 5
         for idx, current_index in enumerate(indices_to_download):
+            match_filter_rejection[0] = None  # fresh reason for each playlist item
             _quota_item_counted = False  # one item = one quota unit, however many parts it is sent in
             if daily_quota.remaining(message, daily_quota.VIDEO) == 0:
                 daily_quota.deny_if_exhausted(message, daily_quota.VIDEO)
@@ -3790,6 +3800,16 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                 f"Expected: {video_extensions}. All files: {allfiles}"
                             )
                         if not files:
+                            _reject = match_filter_rejection[0]
+                            if _reject and "Video too long" in _reject:
+                                # The match_filter skipped the entry before downloading
+                                # (duration > MAX_VIDEO_DURATION); say so, don't claim
+                                # an "unsupported file type" (DE log audit 2026-12-07).
+                                _limit_h = int(Config.MAX_VIDEO_DURATION // 3600)
+                                send_error_to_user(message,
+                                                   safe_get_messages(user_id).VIDEO_TOO_LONG_MSG.format(max_hours=_limit_h))
+                                match_filter_rejection[0] = None
+                                continue
                             send_error_to_user(message, safe_get_messages(user_id).SKIPPING_UNSUPPORTED_FILE_TYPE_MSG.format(index=current_index))
                             continue
 
