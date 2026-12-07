@@ -95,6 +95,7 @@ cdir = os.path.join(WORK, "users", "1")
 os.makedirs(cdir)
 cpath = os.path.join(cdir, "cookie.txt")
 open(cpath, "wb").write(b"")  # truncated by Errno 122
+os.utime(cpath, (time.time() - 3600, time.time() - 3600))  # stale, not a concurrent rewrite
 check("ensure_valid_quarantines_broken", cf.ensure_valid_cookie_file(cpath) is None
       and not os.path.exists(cpath) and os.path.exists(cpath + ".invalid"))
 check("ensure_valid_missing_none", cf.ensure_valid_cookie_file(cpath) is None)

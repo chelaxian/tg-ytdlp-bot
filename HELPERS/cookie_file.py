@@ -15,6 +15,7 @@ downloads janitor and isolated tests.
 import logging
 import os
 import re
+import time
 
 from HELPERS.atomic_io import atomic_write_bytes
 
@@ -103,11 +104,30 @@ def quarantine_cookie_file(path, reason=""):
     return True
 
 
+# yt-dlp writes the cookie jar back on close() with a plain open(path, "w")
+# (truncate, then write), so another request of the same user can see the file
+# empty or half-written for a moment. Quarantining it then moved the user's
+# working cookies away while yt-dlp was still writing into the moved inode
+# (2026-12-07: 46 quarantines of a valid cookie.txt in 11 h for one user).
+# A just-modified invalid file is skipped for this call and left in place; a
+# file that stays broken is quarantined on the next call after the grace period.
+COOKIE_WRITE_GRACE_SECONDS = 30
+
+
+def _recently_modified(path, grace=COOKIE_WRITE_GRACE_SECONDS):
+    try:
+        return time.time() - os.path.getmtime(path) < grace
+    except OSError:
+        return False
+
+
 def ensure_valid_cookie_file(path):
     """Return path if it is a valid Netscape cookie file, else None.
 
     An existing but invalid file is quarantined so it is never passed to
-    yt-dlp again (issue #478); a missing file simply returns None.
+    yt-dlp again (issue #478); a missing file simply returns None. A file
+    modified within COOKIE_WRITE_GRACE_SECONDS is not quarantined (it may be
+    in the middle of a non-atomic rewrite by yt-dlp), only skipped.
     """
     if not path:
         return None
@@ -115,6 +135,10 @@ def ensure_valid_cookie_file(path):
     if ok:
         return path
     if reason != "missing":
+        if _recently_modified(path):
+            logger.info(f"[cookies] Cookie file {path} is invalid right after a write ({reason}); "
+                        "skipping it for this request without quarantine")
+            return None
         quarantine_cookie_file(path, reason)
     return None
 

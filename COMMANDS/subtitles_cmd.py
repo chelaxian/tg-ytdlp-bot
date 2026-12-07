@@ -1042,10 +1042,10 @@ def get_available_subs_languages(url, user_id=None, auto_only=False):
                 block_subtitles(url, user_id)
                 logger.warning("Subtitle listing rate-limited; skipping subtitles for this URL for one hour")
                 return []
-            logger.error(f"{LoggerMsg.SUBS_DOWNLOAD_ERROR_GETTING_SUBTITLES_LOG_MSG}")
+            logger.error(LoggerMsg.SUBS_DOWNLOAD_ERROR_GETTING_SUBTITLES_LOG_MSG.format(e=e))
             break
         except Exception as e:
-            logger.error(f"{LoggerMsg.SUBS_UNEXPECTED_ERROR_GETTING_SUBTITLES_LOG_MSG}")
+            logger.error(LoggerMsg.SUBS_UNEXPECTED_ERROR_GETTING_SUBTITLES_LOG_MSG.format(e=e))
             break
 
     return []
