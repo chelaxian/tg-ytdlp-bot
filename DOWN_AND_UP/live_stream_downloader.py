@@ -254,6 +254,13 @@ def download_live_stream_chunked(
         did_live_from_start_retry = False
         accumulated_duration = 0  # Track total duration downloaded
         chunk_idx = 0
+        # Consecutive failed chunk attempts. Once at least one chunk was sent,
+        # every error just moves on to the next chunk, so a source that keeps
+        # failing with a message we do not classify (ended broadcast, dead CDN)
+        # must not spin the loop forever (issue #562 recurrence, DE 08.12.2026:
+        # 3283 attempts in one hour).
+        consecutive_chunk_failures = 0
+        MAX_CONSECUTIVE_CHUNK_FAILURES = 5
         # Для защиты от дубликатов запоминаем параметры последнего реально отправленного куска
         last_sent_duration = None
         last_sent_size = None
@@ -348,6 +355,7 @@ def download_live_stream_chunked(
                 
                 with yt_dlp.YoutubeDL(validated_cookie_options(chunk_opts)) as ydl:
                     ydl.download([url])
+                consecutive_chunk_failures = 0
                 
                 # Check if file was created (might have different extension)
                 if not os.path.exists(chunk_file):
@@ -749,6 +757,7 @@ def download_live_stream_chunked(
                     "no video formats found",
                     "requested format is not available",
                     "broadcast no longer exists",
+                    "broadcast is no longer available",
                     "-start is passed, but"
                 ]
                 
@@ -828,6 +837,7 @@ def download_live_stream_chunked(
                     try:
                         with yt_dlp.YoutubeDL(validated_cookie_options(chunk_opts)) as ydl:
                             ydl.download([url])
+                        consecutive_chunk_failures = 0
                         # Continue with the rest of the chunk processing (checking file, sending, etc.)
                         # We'll need to duplicate the logic here or extract it to a function
                         # For now, let's continue normally and let the retry succeed
@@ -939,6 +949,10 @@ def download_live_stream_chunked(
                         continue
                     except Exception as retry_e:
                         logger.error(f"Retry with --no-live-from-start also failed for chunk {chunk_idx}: {retry_e}")
+                        consecutive_chunk_failures += 1
+                        if successful_chunks > 0 and consecutive_chunk_failures >= MAX_CONSECUTIVE_CHUNK_FAILURES:
+                            logger.warning(f"Live stream: {consecutive_chunk_failures} consecutive chunk failures after {successful_chunks} sent chunks, assuming the stream has ended")
+                            break
                         # Continue with next chunk
                         continue
                 
@@ -968,12 +982,19 @@ def download_live_stream_chunked(
                     except Exception as e2:
                         logger.error(f"Error saving live stream cache on first-chunk error: {e2}")
                     break
+                consecutive_chunk_failures += 1
+                if consecutive_chunk_failures >= MAX_CONSECUTIVE_CHUNK_FAILURES:
+                    logger.warning(f"Live stream: {consecutive_chunk_failures} consecutive chunk failures after {successful_chunks} sent chunks, assuming the stream has ended")
+                    break
+                # Back off instead of a hot retry loop (one attempt per second
+                # flooded the journal and the user's progress message).
+                time.sleep(min(2 ** consecutive_chunk_failures, 30))
                 # Continue with next chunk
                 continue
             
             # Check if we've reached max duration
             elapsed_time = time.time() - start_time
-            if elapsed_time >= max_duration:
+            if max_duration is not None and elapsed_time >= max_duration:
                 logger.info(f"Reached max duration limit ({max_duration}s), stopping")
                 break
         
