@@ -763,9 +763,26 @@ def download_live_stream_chunked(
                     and not did_live_from_start_retry
                 )
 
+                # A repeat of the "no formats ... from the start" error AFTER the
+                # dedicated --no-live-from-start retry is terminal (DE 08.12.2026
+                # 19:03-20:05 UTC: an already-ended x.com broadcast raised this
+                # outer error on every chunk; the real cause "broadcast is no
+                # longer available" was only in the chained exception, so neither
+                # the keyword list nor should_abort_retries() saw it and the loop
+                # re-ran yt-dlp ~1/s for 4 hours holding the handler slot).
+                live_from_start_retry_spent = (
+                    isinstance(e, yt_dlp.utils.DownloadError)
+                    and did_live_from_start_retry
+                    and not live_from_start_retry_pending
+                    and "--live-from-start is passed, but there are no formats that can be downloaded from the start" in error_text
+                )
+
                 is_stream_ended = False
                 if isinstance(e, yt_dlp.utils.DownloadError) and not live_from_start_retry_pending:
                     error_lower = error_text.lower()
+                    if live_from_start_retry_spent:
+                        is_stream_ended = True
+                        logger.info(f"Stream ended detected (--live-from-start retry already spent): {error_text[:200]}")
                     for keyword in stream_ended_keywords:
                         if keyword.lower() in error_lower:
                             is_stream_ended = True
