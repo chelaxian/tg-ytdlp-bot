@@ -4,7 +4,7 @@ import sys
 import types
 import unittest
 
-SOURCE = pathlib.Path(__file__).resolve().parent / 'DOWN_AND_UP/gallery_dl_hook.py'
+SOURCE = pathlib.Path(__file__).resolve().parent.parent / 'DOWN_AND_UP/gallery_dl_hook.py'
 
 
 def helpers():
