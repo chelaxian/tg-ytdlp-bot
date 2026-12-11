@@ -2,6 +2,7 @@ from HELPERS.cookie_file import validated_cookie_options
 
 import os
 import math
+import collections
 import hashlib
 import subprocess
 import shutil
@@ -920,11 +921,15 @@ def embed_subs_to_video(video_path, user_id, tg_update_callback=None, app=None, 
             last_update = time.time()
             eta = "?"
             time_pattern = re.compile(r'time=([0-9:.]+)')
+            # Keep the tail of ffmpeg output so a non-zero exit is diagnosable
+            # (DE log audit 2026-12-11: "No error details available" x3)
+            recent_lines = collections.deque(maxlen=40)
             
             while True:
                 line = proc.stdout.readline()
                 if not line:
                     break
+                recent_lines.append(line.rstrip())
             logger.info(line.strip())
             match = time_pattern.search(line)
             if match and total_time:
@@ -956,8 +961,12 @@ def embed_subs_to_video(video_path, user_id, tg_update_callback=None, app=None, 
         
         if proc.returncode != 0:
             # Try to read any remaining output for error details
+            # The reader loop has already consumed stdout up to EOF; the last
+            # lines it saw are what explains the exit code.
             remaining_output = proc.stdout.read() if proc.stdout else ""
-            error_details = remaining_output[:500] if remaining_output else "No error details available"
+            tail_text = " | ".join(l.strip() for l in list(recent_lines)[-5:] if l.strip())
+            error_details = ((remaining_output + tail_text).strip()[:500]
+                            if (remaining_output or tail_text) else "No error details available")
             
             logger.error(f"FFmpeg error: process exited with code {proc.returncode}")
             logger.error(f"FFmpeg error details: {error_details}")
