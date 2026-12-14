@@ -2747,13 +2747,21 @@ def askq_callback(app, callback_query):
             ])
             
             # Send main message with browser button
-            app.send_message(
-                user_id, 
-                main_response, 
-                reply_parameters=ReplyParameters(message_id=original_message.id),
-                reply_markup=browser_keyboard,
-                parse_mode=enums.ParseMode.HTML
-            )
+            # USER_IS_BLOCKED / peer errors must not escape the handler (askq|list sibling,
+            # 2026-12-14 08:56:33 UTC HANDLER-CRASH): nothing can be delivered to this user.
+            try:
+                app.send_message(
+                    user_id, 
+                    main_response, 
+                    reply_parameters=ReplyParameters(message_id=original_message.id),
+                    reply_markup=browser_keyboard,
+                    parse_mode=enums.ParseMode.HTML
+                )
+            except Exception as e:
+                if "USER_IS_BLOCKED" in str(e):
+                    logger.warning(f"Direct link menu not delivered: user {user_id} has blocked the bot")
+                    return
+                raise
             
             # Send VLC iOS message
             if 'vlc_ios' in player_urls:
@@ -2761,13 +2769,18 @@ def askq_callback(app, callback_query):
                     [InlineKeyboardButton(safe_get_messages(user_id).ALWAYS_ASK_VLC_IOS_BUTTON_MSG, url=player_urls['vlc_ios'])],
                     [InlineKeyboardButton(safe_get_messages(user_id).ALWAYS_ASK_CLOSE_BUTTON_MSG, callback_data="askq|close")]
                 ])
-                app.send_message(
-                    user_id,
-                    safe_get_messages(user_id).AA_VLC_IOS_MSG,
-                    reply_parameters=ReplyParameters(message_id=original_message.id),
-                    reply_markup=vlc_ios_keyboard,
-                    parse_mode=enums.ParseMode.HTML
-                )
+                try:
+                    app.send_message(
+                        user_id,
+                        safe_get_messages(user_id).AA_VLC_IOS_MSG,
+                        reply_parameters=ReplyParameters(message_id=original_message.id),
+                        reply_markup=vlc_ios_keyboard,
+                        parse_mode=enums.ParseMode.HTML
+                    )
+                except Exception as e:
+                    if "USER_IS_BLOCKED" not in str(e):
+                        raise
+                    logger.warning(f"Direct link VLC hint not delivered: user {user_id} has blocked the bot")
             
             # Send VLC Android message
             if 'vlc_android' in player_urls:
@@ -2775,24 +2788,36 @@ def askq_callback(app, callback_query):
                     [InlineKeyboardButton(safe_get_messages(user_id).ALWAYS_ASK_VLC_ANDROID_BUTTON_MSG, url=player_urls['vlc_android'])],
                     [InlineKeyboardButton(safe_get_messages(user_id).ALWAYS_ASK_CLOSE_BUTTON_MSG, callback_data="askq|close")]
                 ])
-                app.send_message(
-                    user_id,
-                    safe_get_messages(user_id).AA_VLC_ANDROID_MSG,
-                    reply_parameters=ReplyParameters(message_id=original_message.id),
-                    reply_markup=vlc_android_keyboard,
-                    parse_mode=enums.ParseMode.HTML
-                )
+                try:
+                    app.send_message(
+                        user_id,
+                        safe_get_messages(user_id).AA_VLC_ANDROID_MSG,
+                        reply_parameters=ReplyParameters(message_id=original_message.id),
+                        reply_markup=vlc_android_keyboard,
+                        parse_mode=enums.ParseMode.HTML
+                    )
+                except Exception as e:
+                    if "USER_IS_BLOCKED" not in str(e):
+                        raise
+                    logger.warning(f"Direct link VLC hint not delivered: user {user_id} has blocked the bot")
             
             send_to_logger(original_message, safe_get_messages(user_id).DIRECT_LINK_MENU_CREATED_LOG_MSG.format(user_id=user_id, url=url))
             
         else:
             error_msg = result.get('error', 'Unknown error')
-            app.send_message(
-                user_id,
-                safe_get_messages(user_id).AA_ERROR_GETTING_LINK_MSG.format(error_msg=error_msg),
-                reply_parameters=ReplyParameters(message_id=original_message.id),
-                parse_mode=enums.ParseMode.HTML
-            )
+            try:
+                app.send_message(
+                    user_id,
+                    safe_get_messages(user_id).AA_ERROR_GETTING_LINK_MSG.format(error_msg=error_msg),
+                    reply_parameters=ReplyParameters(message_id=original_message.id),
+                    parse_mode=enums.ParseMode.HTML
+                )
+            except Exception as e:
+                if "USER_IS_BLOCKED" in str(e):
+                    # Nothing more can be delivered to this user; do not raise from the error branch.
+                    logger.warning(f"Link error message not delivered: user {user_id} has blocked the bot")
+                else:
+                    raise
             
             log_error_to_channel(original_message, safe_get_messages(user_id).DIRECT_LINK_EXTRACTION_FAILED_LOG_MSG.format(user_id=user_id, url=url, error=error_msg), url)
         
