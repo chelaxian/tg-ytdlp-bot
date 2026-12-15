@@ -1222,7 +1222,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             logger.info(f"[SIZE CHECK] safe_quality_key={safe_quality_key}, size unknown, limit={max_size_gb} GB, allowed={allowed}")
 
         if not allowed:
-            app.send_message(
+            safe_send_message(
                 user_id,
                 safe_get_messages(user_id).ERROR_FILE_SIZE_LIMIT_MSG.format(limit=max_size_gb),
                 reply_parameters=ReplyParameters(message_id=message.id)
@@ -1674,7 +1674,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         if not found and subs_lang:
                             from COMMANDS.subtitles_cmd import LANGUAGES
                             if subs_lang in LANGUAGES:
-                                app.send_message(
+                                safe_send_message(
                                     user_id,
                                     f"⚠️ Subtitles for {LANGUAGES[subs_lang]['flag']} {LANGUAGES[subs_lang]['name']} not found for this video. Download without subtitles.",
                                     reply_parameters=ReplyParameters(message_id=message.id)
@@ -4775,7 +4775,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                             logger.error(f"[SUBS] Retry recompute failed: {e}")
 
                                     if not subs_path:
-                                        app.send_message(user_id, safe_get_messages(user_id).SUBTITLES_FAILED_MSG, reply_parameters=ReplyParameters(message_id=message.id))
+                                        safe_send_message(user_id, safe_get_messages(user_id).SUBTITLES_FAILED_MSG, reply_parameters=ReplyParameters(message_id=message.id))
                                         #continue
                                     
                                     # Get the real size of the file after downloading
@@ -4789,7 +4789,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                     }
                                     
                                     if check_subs_limits(real_info, safe_quality_key, message=message, user_id=user_id):
-                                        status_msg = app.send_message(user_id, safe_get_messages(user_id).EMBEDDING_SUBTITLES_WARNING_MSG)
+                                        status_msg = safe_send_message(user_id, safe_get_messages(user_id).EMBEDDING_SUBTITLES_WARNING_MSG) or proc_msg
                                         def tg_update_callback(progress, eta):
                                             messages = safe_get_messages(user_id)
                                             blocks = int(progress * 10)
@@ -4842,9 +4842,9 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                         except Exception as e:
                                             logger.error(f"Failed to update subtitle progress (final): {e}")
                                     else:
-                                        app.send_message(user_id, safe_get_messages(user_id).SUBTITLES_CANNOT_EMBED_LIMITS_MSG, reply_parameters=ReplyParameters(message_id=message.id))
+                                        safe_send_message(user_id, safe_get_messages(user_id).SUBTITLES_CANNOT_EMBED_LIMITS_MSG, reply_parameters=ReplyParameters(message_id=message.id))
                                 else:
-                                    app.send_message(user_id, safe_get_messages(user_id).SUBTITLES_NOT_AVAILABLE_LANGUAGE_MSG, reply_parameters=ReplyParameters(message_id=message.id))
+                                    safe_send_message(user_id, safe_get_messages(user_id).SUBTITLES_NOT_AVAILABLE_LANGUAGE_MSG, reply_parameters=ReplyParameters(message_id=message.id))
                             
                             # Clean up subtitle files after embedding attempt
                             try:
@@ -4896,11 +4896,11 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                         # Download selected audio tracks (ALL or specific languages)
                                         if audio_all_dubs:
                                             logger.info("Downloading ALL available audio tracks for MKV")
-                                            status_msg = app.send_message(user_id, "🎵 Downloading all audio tracks...")
+                                            status_msg = safe_send_message(user_id, "🎵 Downloading all audio tracks...") or proc_msg
                                             available_langs = None  # Download all
                                         else:
                                             logger.info(f"Downloading selected audio tracks for MKV: {selected_audio_langs}")
-                                            status_msg = app.send_message(user_id, f"🎵 Downloading {len(selected_audio_langs)} audio tracks...")
+                                            status_msg = safe_send_message(user_id, f"🎵 Downloading {len(selected_audio_langs)} audio tracks...") or proc_msg
                                             available_langs = selected_audio_langs  # Download only selected
                                         
                                         from DOWN_AND_UP.ffmpeg import download_all_audio_tracks, embed_all_audio_tracks_to_mkv
@@ -4971,7 +4971,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                 if subs_all_selected or selected_subs_langs:
                                     try:
                                         logger.info(f"Downloading all subtitles for MKV: all_selected={subs_all_selected}, langs={selected_subs_langs}")
-                                        status_msg = app.send_message(user_id, "💬 Downloading all subtitles...")
+                                        status_msg = safe_send_message(user_id, "💬 Downloading all subtitles...") or proc_msg
                                         
                                         # Get available dubs for ALL_DUBS filtering
                                         available_dubs = filters_state.get("available_dubs", []) or []
@@ -5688,7 +5688,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
 
         if is_playlist and safe_quality_key:
             total_sent = len(cached_videos) + successful_uploads
-            app.send_message(user_id, safe_get_messages(user_id).PLAYLIST_VIDEOS_SENT_MSG.format(sent=total_sent, total=len(requested_indices)), reply_parameters=ReplyParameters(message_id=message.id))
+            safe_send_message(user_id, safe_get_messages(user_id).PLAYLIST_VIDEOS_SENT_MSG.format(sent=total_sent, total=len(requested_indices)), reply_parameters=ReplyParameters(message_id=message.id))
             send_to_logger(message, safe_get_messages(user_id).PLAYLIST_VIDEOS_SENT_LOG_MSG.format(sent=total_sent, total=len(requested_indices), quality=safe_quality_key, user_id=user_id))
 
     except Exception as e:
