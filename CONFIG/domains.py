@@ -187,6 +187,17 @@ class DomainsConfig(object):
         #'es.pornhub.com', 'fr.pornhub.com',
         #'it.pornhub.com', 'rt.pornhub.com', 'rt.pornhub.org',
     ]
+
+    # Domains that must NOT be routed through the per-task Cloudflare WARP
+    # tunnel — downloaded directly with the server's own IP. Use for sites
+    # that serve anti-bot "challenge" pages to Cloudflare WARP egress IPs
+    # (VK: vk.com/challenge.html). Subdomains are matched automatically
+    # (m.vk.com, sun9-56.userapi.com, ...).
+    NO_WARP_DOMAINS = [
+        'vk.com', 'vk.ru', 'vkontakte.ru',
+        'userapi.com', 'vk-cdn.net', 'mycdn.me',
+        'vkvideo.ru', 'vkvideo.com',
+    ]
     
     AUTO_PROXY_DOMAINS = [
         #'pornhub.com', 'pornhub.org',
