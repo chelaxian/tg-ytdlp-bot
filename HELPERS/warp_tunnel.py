@@ -444,11 +444,23 @@ def task_scope(label: str):
         return
     scope = TaskScope(label)
     _local.scope = scope
+    _local.force_direct = False  # reset per-task WARP bypass flag
     try:
         yield scope
     finally:
         _local.scope = None
+        _local.force_direct = False
         scope.close()
+
+
+def set_force_direct(flag: bool = True):
+    """Bypass WARP for the rest of the current task (e.g. gallery-dl was
+    configured with proxy="" for a direct host such as vk.com)."""
+    _local.force_direct = bool(flag)
+
+
+def is_force_direct() -> bool:
+    return bool(getattr(_local, "force_direct", False))
 
 
 def current_scope() -> Optional[TaskScope]:
@@ -496,6 +508,8 @@ def _shared_proxy_url() -> Optional[str]:
 def proxy_url() -> Optional[str]:
     """WARP proxy for an external request made now (task tunnel, else shared)."""
     if not enabled():
+        return None
+    if is_force_direct():
         return None
     scope = current_scope()
     return scope.proxy_url() if scope is not None else _shared_proxy_url()
@@ -604,8 +618,12 @@ def subprocess_env(base=None) -> dict:
     env = dict(os.environ if base is None else base)
     url = proxy_url()
     if url:
+        # Direct hosts (WARP_DIRECT_HOSTS, e.g. vk.com which challenges WARP
+        # egress IPs) must not be routed into the tunnel by *_PROXY env vars.
+        extra = tuple(h.lower() for h in (_cfg("WARP_DIRECT_HOSTS") or ()))
+        no_proxy = "localhost,127.0.0.1,::1" + ("," + ",".join(extra) if extra else "")
         env.update(HTTP_PROXY=url, HTTPS_PROXY=url, http_proxy=url, https_proxy=url,
-                   NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1")
+                   NO_PROXY=no_proxy, no_proxy=no_proxy)
     return env
 
 
