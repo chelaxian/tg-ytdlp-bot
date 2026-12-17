@@ -95,6 +95,17 @@ class ProgressHookStillRaisesWhenMessageDeleted(unittest.TestCase):
         dead = src.index("if progress_msg_dead:", start)
         self.assertLess(cancel, dead, "cancellation must be checked before progress_msg_dead")
 
+    def test_timeout_checked_before_progress_msg_dead(self):
+        # The DOWNLOAD_TIMEOUT guard lives only in this hook. If it sits after the
+        # progress_msg_dead early-return, deleting the progress message lets an
+        # endless/unknown-size download run (and grow on disk) forever.
+        src = open(os.path.join(os.path.dirname(__file__), "..", "..", "DOWN_AND_UP/down_and_up.py"),
+                   encoding="utf-8").read()
+        start = src.index("def progress_func")
+        timeout = src.index("check_download_timeout(user_id)", start)
+        dead = src.index("if progress_msg_dead:", start)
+        self.assertLess(timeout, dead, "download timeout must be checked before progress_msg_dead")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
