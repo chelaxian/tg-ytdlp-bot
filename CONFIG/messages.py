@@ -22,15 +22,24 @@ except ImportError:
         return False
 
 _FLEET_BOTS = ("tgytdlp_it_bot", "tgytdlp_uae_bot", "tgytdlp_uk_bot", "tgytdlp_fr_bot", "tgytdlp_de_bot")
+# Working bots, in the order users see them. When a restored server goes live,
+# add its username here (it must also be in _FLEET_BOTS). A bot that is not
+# listed is hidden from everyone else's credits block; its own users still
+# see their own line.
+_LIVE_FLEET_BOTS = ("tgytdlp_de_bot", "tgytdlp_uk_bot")
 
 
 def credits_own_bot_only(text):
-    """Keep only THIS bot's line in a fleet credits block (2026-11-07).
+    """Show only the WORKING bots in a fleet credits block (2026-12-17).
 
-    CREDITS_MSG is shared by all five country servers; a user talking to the
-    DE bot should not get the full IT/UAE/UK/FR bot list. The own bot's
-    username comes from Config.BOT_USERNAME (e.g. "@tgytdlp_de_bot"); if it
-    cannot be determined, the text is returned unchanged.
+    CREDITS_MSG is shared by all five country servers and lists every bot in
+    every language. Users should see the bots that currently work
+    (_LIVE_FLEET_BOTS, in that order), not the offline ones. The own bot is
+    always shown even if it is not (yet) in the live list. The own bot's
+    username comes from Config.BOT_USERNAME / BOT_NAME (e.g. "tgytdlp_de_bot");
+    if it cannot be determined, or is not a fleet bot, the text is returned
+    unchanged. Lines are taken from the text itself, so flags and per-language
+    wording are kept.
     """
     if not text or "tgytdlp_" not in text:
         return text
@@ -45,9 +54,34 @@ def credits_own_bot_only(text):
     if own not in _FLEET_BOTS:
         return text
     lines = text.split(chr(10))
-    kept = [ln for ln in lines
-            if not any("@" + b in ln for b in _FLEET_BOTS) or ("@" + own) in ln]
-    return chr(10).join(kept)
+    core = {}      # bot -> its line cut right after the username
+    suffix = ""    # what follows the username on the last fleet line (e.g. "</blockquote>")
+    first = last = None
+    for i, ln in enumerate(lines):
+        for b in _FLEET_BOTS:
+            tag = "@" + b
+            pos = ln.find(tag)
+            if pos != -1:
+                core.setdefault(b, ln[:pos + len(tag)])
+                suffix = ln[pos + len(tag):]
+                if first is None:
+                    first = i
+                last = i
+    if first is None:
+        return text
+    shown = [b for b in _LIVE_FLEET_BOTS if b in core]
+    if own in core and own not in shown:
+        shown.append(own)
+    block = [core[b] for b in shown]
+    block[-1] += suffix
+    out = []
+    for i, ln in enumerate(lines):
+        if i == first:
+            out.extend(block)
+        if first <= i <= last and any("@" + b in ln for b in _FLEET_BOTS):
+            continue
+        out.append(ln)
+    return chr(10).join(out)
 
 
 class Messages(object):
