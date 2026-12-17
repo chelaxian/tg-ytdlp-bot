@@ -81,6 +81,18 @@ class Tests(unittest.TestCase):
     def test_ffmpeg_two_downloads(self):
         self.error='ERROR: ffmpeg exited with code 1';self.phase='download'
         self.assertEqual(self.run_download(),'FFMPEG_ERROR');self.assertEqual(self.downloads,2)
+    def test_no_ffmpeg_retry_aborts_on_unavailable_fragment(self):
+        # The native-HLS retry after an ffmpeg failure must not skip 403 fragments one by one for hours.
+        seen=[];base=self.env['yt_dlp'].YoutubeDL
+        class Rec(base):
+            def __init__(s,opts): seen.append(dict(opts));base.__init__(s,opts)
+        self.env['yt_dlp'].YoutubeDL=Rec
+        self.error='ERROR: ffmpeg exited with code 1';self.phase='download'
+        self.assertEqual(self.run_download(),'FFMPEG_ERROR');self.assertEqual(self.downloads,2)
+        retry=[o for o in seen if o.get('hls_prefer_native')]
+        self.assertTrue(retry)
+        self.assertTrue(all(o.get('skip_unavailable_fragments') is False for o in retry))
+        self.assertTrue(all(o.get('skip_unavailable_fragments', True) for o in seen if not o.get('hls_prefer_native')))
     def test_terminal_metadata_no_extraction(self):
         self.metadata={'error':'PERMANENT_UNAVAILABLE','original_error':'Private video'}
         self.assertEqual(self.run_download(),'TERMINAL_ERROR');self.assertEqual(self.count,0)

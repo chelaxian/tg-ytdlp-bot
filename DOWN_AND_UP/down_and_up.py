@@ -1439,6 +1439,14 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 no_pp_opts = attempt_opts.copy()
                 no_pp_opts['postprocessors'] = []
                 no_pp_opts['hls_prefer_native'] = True
+                # Abort on the first fragment that stays unavailable after
+                # fragment_retries. With yt-dlp's default (skip) a stream whose
+                # segments all answer 403 - the usual reason the ffmpeg
+                # downloader failed in the first place - was walked fragment by
+                # fragment (~105 s each, 1491 fragments = ~44 h) while the task
+                # held its slot; progress hooks never fire, so neither /clean
+                # nor the download timeout could stop it.
+                no_pp_opts['skip_unavailable_fragments'] = False
                 no_pp_opts['outtmpl'] = os.path.join(user_dir_name, f"vid_{_hl.md5(url.encode('utf-8')).hexdigest()[:12]}.%(ext)s")
                 return try_download(url, no_pp_opts)
 
