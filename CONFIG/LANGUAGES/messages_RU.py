@@ -2014,6 +2014,7 @@ class Messages(object):
     APP_INSTANCE_NOT_INITIALIZED_MSG = "Приложение еще не инициализировано. Нельзя получить доступ к {name}"
     
     # Caption messages
+    CAPTION_EDITOR_TOO_LONG_MSG = "Подпись к видео слишком длинная. Сократи её до 1024 символов и снова отправь ответом на исходное видео."
     CAPTION_INFO_OF_VIDEO_MSG = "\n<b>Подпись:</b> <code>{caption}</code>\n<b>ID пользователя:</b> <code>{user_id}</code>\n<b>Имя пользователя:</b> <code>{users_name}</code>\n<b>ID видео файла:</b> <code>{video_file_id}</code>"
     CAPTION_ERROR_IN_CAPTION_EDITOR_MSG = "Ошибка в caption_editor: {error}"
     CAPTION_UNEXPECTED_ERROR_IN_CAPTION_EDITOR_MSG = "Неожиданная ошибка в caption_editor: {error}"
