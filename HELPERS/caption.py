@@ -4,7 +4,7 @@ from typing import Tuple
 from CONFIG.config import Config
 from CONFIG.messages import Messages, safe_get_messages
 from HELPERS.app_instance import get_app
-from HELPERS.logger import send_to_logger
+from HELPERS.logger import send_to_logger, send_to_user
 from pyrogram import filters
 
 # Get app instance for decorators
@@ -69,32 +69,43 @@ def format_quality_codec(height=None, width=None, vcodec=None, dynamic_range=Non
 
 # Called from url_distractor - no decorator needed
 def caption_editor(app, message):
-    messages = safe_get_messages(message.chat.id)
-    # Проверяем, что сообщение является ответом на видео
     if not message.reply_to_message or not message.reply_to_message.video:
         return
-    
+
+    from HELPERS.logger import get_log_channel, logger
+
+    user_id = message.chat.id
+    messages = safe_get_messages(user_id)
+    caption = message.text
+    video_file_id = message.reply_to_message.video.file_id
+
     try:
-        users_name = message.chat.first_name
-        user_id = message.chat.id
-        caption = message.text
-        video_file_id = message.reply_to_message.video.file_id
-        info_of_video = safe_get_messages(user_id).CAPTION_INFO_OF_VIDEO_MSG.format(caption=caption, user_id=user_id, users_name=users_name, video_file_id=video_file_id)
-        # Sending to logs
-        send_to_logger(message, info_of_video)
+        # Let Telegram enforce the limit on the parsed caption, not the raw text.
         app.send_video(user_id, video_file_id, caption=caption)
-        from HELPERS.logger import get_log_channel
+    except AttributeError as error:
+        logger.error(messages.CAPTION_ERROR_IN_CAPTION_EDITOR_MSG.format(error=error))
+        return
+    except Exception as error:
+        if (getattr(error, "ID", None) == "MEDIA_CAPTION_TOO_LONG"
+                or "MEDIA_CAPTION_TOO_LONG" in str(error)):
+            try:
+                send_to_user(message, messages.CAPTION_EDITOR_TOO_LONG_MSG)
+            except Exception:
+                logger.exception("Could not send caption length hint (chat=%s)", user_id)
+        else:
+            logger.error(messages.CAPTION_UNEXPECTED_ERROR_IN_CAPTION_EDITOR_MSG.format(error=error))
+        return
+
+    # The user already has the video; a failed log copy must not cause a resend or warning.
+    try:
+        info_of_video = messages.CAPTION_INFO_OF_VIDEO_MSG.format(
+            caption=caption, user_id=user_id, users_name=message.chat.first_name,
+            video_file_id=video_file_id,
+        )
+        send_to_logger(message, info_of_video)
         app.send_video(get_log_channel("video"), video_file_id, caption=caption)
-    except AttributeError as e:
-        # Логируем ошибку, но не прерываем работу бота
-        from HELPERS.logger import logger
-        logger.error(safe_get_messages(user_id).CAPTION_ERROR_IN_CAPTION_EDITOR_MSG.format(error=e))
-        return
-    except Exception as e:
-        # Логируем любые другие ошибки
-        from HELPERS.logger import logger
-        logger.error(safe_get_messages(user_id).CAPTION_UNEXPECTED_ERROR_IN_CAPTION_EDITOR_MSG.format(error=e))
-        return
+    except Exception:
+        logger.exception("Could not log edited video caption (chat=%s)", user_id)
 
 
 def truncate_caption(
