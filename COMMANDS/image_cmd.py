@@ -1034,7 +1034,7 @@ def _normalize_img_url(url):
         return url
 
 
-@background_handler(label="image_command", heavy_if=message_has_url)
+@background_handler(label="image_command", heavy_if=message_has_url, cancel_if=message_has_url)
 def image_command(app, message):
     """Handle /img command for downloading images"""
     user_id = message.from_user.id

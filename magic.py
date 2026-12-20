@@ -80,8 +80,9 @@ app = Client(**_client_kwargs)
 set_app(app)
 # Every sync handler registered from here on returns to the dispatcher at once
 # and runs on a worker pool: Pyrogram's own handler threads only dispatch.
-from HELPERS.decorators import install_handler_offload
+from HELPERS.decorators import QUEUE_CANCEL_PATTERN, install_handler_offload, queue_cancel_callback
 install_handler_offload(app)
+app.on_callback_query(filters.regex(QUEUE_CANCEL_PATTERN))(queue_cancel_callback)
 # WARP_PER_TASK: external requests of each user task go through its own
 # WARP tunnel; Telegram and the rest of the bot stay on the direct connection.
 from HELPERS.warp_tunnel import install_hooks as _install_warp_hooks

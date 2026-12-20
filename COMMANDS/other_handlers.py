@@ -78,7 +78,7 @@ def help_msg_callback(app, callback_query):
 
 # Command to Download Audio from a Video url
 @app.on_message(filters.command("audio") & filters.private)
-@background_handler(label="audio_command", heavy_if=message_has_url)
+@background_handler(label="audio_command", heavy_if=message_has_url, cancel_if=message_has_url)
 def audio_command_handler(app, message):
     user_id = message.chat.id
     is_admin = int(user_id) in Config.ADMIN

@@ -128,9 +128,15 @@ def _is_downloadable_manifest(url: str) -> bool:
         return False
 
 
+def _is_queued_media_link(message):
+    text = (getattr(message, "text", None) or "").lstrip()
+    command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text else ""
+    return message_has_url(message) and (not text.startswith("/") or command == "/vid")
+
+
 @app.on_message(filters.text & filters.private)
 @reply_with_keyboard
-@background_handler(label="url_distractor", heavy_if=_distractor_is_heavy)
+@background_handler(label="url_distractor", heavy_if=_distractor_is_heavy, cancel_if=_is_queued_media_link)
 def url_distractor(app, message):
     # Явно импортируем re в начале функции для избежания UnboundLocalError
     import re

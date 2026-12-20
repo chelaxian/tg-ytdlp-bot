@@ -818,13 +818,14 @@ def is_user_ignored(message):
     return _user_list_has("ignored_users", int(message.chat.id))
 
 # Checking user is Blocked or not
-def is_user_blocked(message):
+def is_user_blocked(message, *, notify=True):
     user_id = int(message.chat.id)
     # Список разблокированных пользователей имеет приоритет
     if _user_list_has("unblocked_users", user_id):
         return False
     if _user_list_has("blocked_users", user_id):
-        send_to_all(message, safe_get_messages(message.chat.id).DB_USER_BANNED_MSG)
+        if notify:
+            send_to_all(message, safe_get_messages(message.chat.id).DB_USER_BANNED_MSG)
         return True
     return False
 
