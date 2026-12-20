@@ -3,14 +3,17 @@ from functools import wraps
 import os
 import threading
 import concurrent.futures
+from dataclasses import dataclass
+from uuid import uuid4
 # ####################################################################################
 # Decorators for bot functionality
 # ####################################################################################
 
 from HELPERS.app_instance import get_app
 from HELPERS.logger import logger
-from HELPERS.safe_messeger import safe_send_message
+from HELPERS.safe_messeger import safe_callback_answer, safe_edit_message_text, safe_edit_reply_markup, safe_send_message
 from CONFIG.messages import Messages, safe_get_messages
+from CONFIG.LANGUAGES.queue_messages import queue_messages
 from CONFIG.config import Config
 from DATABASE.firebase_init import is_user_blocked, is_user_ignored
 
@@ -239,9 +242,20 @@ _BG_INFLIGHT_SEM = None
 _BG_BULK_SEM = None
 _LIGHT_EXECUTOR = None
 _POOL_INIT_LOCK = threading.Lock()
-_BG_QUEUED = [0]  # heavy tasks accepted but not yet started
-_BG_QUEUED_LOCK = threading.Lock()
 _OFFLOAD_WRAPPERS = set()  # ids of wrappers that already offload themselves
+
+
+QUEUE_CANCEL_PATTERN = r"^qcancel\|[0-9a-f]{32}$"
+
+
+@dataclass(eq=False)
+class _QueuedJob:
+    fn: object
+    args: tuple
+    owner: tuple | None
+    on_cancel: object
+    ticket: str | None = None
+    notice: tuple | None = None
 
 
 class _PriorityExecutor:
@@ -254,41 +268,93 @@ class _PriorityExecutor:
         self._heapq = heapq
         self._seq = itertools.count()
         self._queue = []
+        self._pending = {}
         self._cv = threading.Condition()
+        self._workers = workers
+        self._running = 0
         self._bulk_max = max(1, bulk_max)
         self._bulk_running = 0
         for i in range(workers):
             threading.Thread(target=self._work, name=f"{name}_{i}", daemon=True).start()
 
-    def submit(self, fn, *args, priority=(PRIORITY_NORMAL, UNKNOWN_COST_MB)):
+    def submit(self, fn, *args, priority=(PRIORITY_NORMAL, UNKNOWN_COST_MB), owner=None, on_cancel=None):
         if not isinstance(priority, tuple):
             priority = (priority, UNKNOWN_COST_MB)
+        job = _QueuedJob(fn, args, owner, on_cancel)
         with self._cv:
-            self._heapq.heappush(self._queue, (priority, next(self._seq), fn, args))
+            if owner is not None and (
+                self._running + len(self._queue) >= self._workers
+                or (priority[0] == PRIORITY_BULK and self._bulk_running + sum(
+                    item[0][0] == PRIORITY_BULK for item in self._queue
+                ) >= self._bulk_max)
+            ):
+                job.ticket = uuid4().hex
+            entry = (priority, next(self._seq), job)
+            self._heapq.heappush(self._queue, entry)
+            if job.ticket:
+                self._pending[job.ticket] = entry
             self._cv.notify()
+        return job.ticket
+
+    def queue_depth(self):
+        with self._cv:
+            return len(self._queue)
+
+    def is_pending(self, ticket):
+        with self._cv:
+            return ticket in self._pending
+
+    def attach_notice(self, ticket, notice):
+        with self._cv:
+            entry = self._pending.get(ticket)
+            if entry is None:
+                return False
+            entry[2].notice = notice
+            return True
+
+    def cancel(self, ticket, owner):
+        with self._cv:
+            entry = self._pending.get(ticket)
+            if entry is None or entry[2].owner != owner:
+                return False
+            # Dequeue and cancellation use the same lock. No running task can
+            # be cancelled, and cancelled tasks release their slots immediately.
+            self._queue.remove(entry)
+            self._heapq.heapify(self._queue)
+            del self._pending[ticket]
+            self._cv.notify_all()
+        if entry[2].on_cancel is not None:
+            entry[2].on_cancel()
+        return True
 
     def _take(self):
         with self._cv:
             while True:
                 if self._queue and (self._queue[0][0][0] != PRIORITY_BULK or self._bulk_running < self._bulk_max):
-                    priority, _, fn, args = self._heapq.heappop(self._queue)
+                    priority, _, job = self._heapq.heappop(self._queue)
+                    if job.ticket:
+                        del self._pending[job.ticket]
+                    self._running += 1
                     if priority[0] == PRIORITY_BULK:
                         self._bulk_running += 1
-                    return priority[0], fn, args
+                    return priority[0], job
                 self._cv.wait()
 
     def _work(self):
         while True:
-            priority, fn, args = self._take()
+            priority, job = self._take()
             try:
-                fn(*args)
+                if job.notice is not None:
+                    _queue_ui(_retire_queue_notice, *job.notice)
+                job.fn(*job.args)
             except Exception:
                 logger.exception("[WORKERS] heavy task crashed")
             finally:
-                if priority == PRIORITY_BULK:
-                    with self._cv:
+                with self._cv:
+                    self._running -= 1
+                    if priority == PRIORITY_BULK:
                         self._bulk_running -= 1
-                        self._cv.notify_all()
+                    self._cv.notify_all()
 
 
 def _init_pools():
@@ -368,7 +434,7 @@ def light_only(message=None) -> bool:
 
 def background_queue_depth() -> int:
     """Heavy handler tasks waiting for a free worker (0 when the pool keeps up)."""
-    return max(0, _BG_QUEUED[0])
+    return _BG_EXECUTOR.queue_depth() if _BG_EXECUTOR is not None else 0
 
 
 def _extract_update(args, kwargs):
@@ -379,7 +445,74 @@ def _extract_update(args, kwargs):
     return None
 
 
-def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
+def _queue_ui(fn, *args):
+    """A slow Telegram send/edit must not block or fail a download worker."""
+    try:
+        _LIGHT_EXECUTOR.submit(fn, *args)
+    except RuntimeError:
+        logger.debug("[QUEUE] light pool unavailable", exc_info=True)
+
+
+def _queue_owner(update, message):
+    chat = getattr(message, "chat", None)
+    user = getattr(update, "from_user", None)
+    # Only user/bot DMs for now. In particular, never publish a user's
+    # pending action to a group or treat an anonymous sender as an owner.
+    chat_id = getattr(chat, "id", None)
+    user_id = getattr(user, "id", None)
+    if isinstance(chat_id, int) and chat_id > 0 and chat_id == user_id and not getattr(user, "is_bot", False):
+        return chat_id, user_id
+    return None
+
+
+def _retire_queue_notice(chat_id, message_id):
+    try:
+        safe_edit_reply_markup(chat_id, message_id, reply_markup=None)
+    except Exception:
+        logger.debug("[QUEUE] could not remove stale button", exc_info=True)
+
+
+def _send_queue_notice(executor, ticket, owner, message):
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    chat_id, user_id = owner
+    try:
+        if (not executor.is_pending(ticket) or is_user_ignored(message)
+                or user_id not in Config.ADMIN and is_user_blocked(message, notify=False)):
+            return
+        if not executor.is_pending(ticket):
+            return
+        messages = queue_messages(safe_get_messages(user_id).language_code)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+            messages.button, callback_data=f"qcancel|{ticket}"
+        )]])
+        notice = safe_send_message(chat_id, messages.waiting, reply_markup=markup, message=message)
+        if notice is not None:
+            message_id = getattr(notice, "id", None)
+            if message_id is not None and not executor.attach_notice(ticket, (chat_id, message_id)):
+                # Worker may have started, or a tap arrived before send returned.
+                _retire_queue_notice(chat_id, message_id)
+    except Exception:
+        logger.debug("[QUEUE] could not send queue notice", exc_info=True)
+
+
+def queue_cancel_callback(_client, callback_query):
+    message = getattr(callback_query, "message", None)
+    owner = _queue_owner(callback_query, message)
+    if owner is None:
+        return
+    ticket = callback_query.data.partition("|")[2]
+    messages = queue_messages(safe_get_messages(owner[1]).language_code)
+    cancelled = _BG_EXECUTOR is not None and _BG_EXECUTOR.cancel(ticket, owner)
+    try:
+        safe_callback_answer(callback_query, messages.cancelled if cancelled else messages.unavailable)
+    finally:
+        if cancelled:
+            safe_edit_message_text(owner[0], message.id, messages.cancelled, reply_markup=None)
+            _retire_queue_notice(owner[0], message.id)
+
+
+def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None, cancel_if=None):
     """
     Decorator that offloads a handler into a background ThreadPoolExecutor
     and logs its lifecycle so long-running jobs don't block Pyrogram updates.
@@ -389,9 +522,10 @@ def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
     on the light pool instead, so commands and menus never queue behind downloads.
     cost_mb(update) -> float | None: estimated size of the job; lighter jobs start
     first within their priority class.
+    cancel_if(update) opts eligible heavy jobs into private queue cancellation.
     """
     if func is None:
-        return lambda f: background_handler(f, label=label, heavy_if=heavy_if, cost_mb=cost_mb)
+        return lambda f: background_handler(f, label=label, heavy_if=heavy_if, cost_mb=cost_mb, cancel_if=cancel_if)
 
     def _run_light(context, args, kwargs):
         logger.info(f"[HANDLER-START] {context}")
@@ -407,10 +541,11 @@ def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
     def wrapper(*args, **kwargs):
         _init_pools()
         message_obj = _extract_message_arg(args, kwargs)
-        context = _format_handler_context(label or func.__name__, message_obj, _extract_update(args, kwargs))
+        update = _extract_update(args, kwargs)
+        context = _format_handler_context(label or func.__name__, message_obj, update)
         if heavy_if is not None:
             try:
-                heavy = bool(heavy_if(_extract_update(args, kwargs)))
+                heavy = bool(heavy_if(update))
             except Exception:
                 heavy = True
             if not heavy:
@@ -422,12 +557,13 @@ def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
         # unbounded queue growth and "bot looks alive but doesn't respond".
         acquired = False
         bulk_acquired = False
+        submitted = False
         try:
             klass = request_priority(message_obj)
             cost = None
             if cost_mb is not None:
                 try:
-                    cost = cost_mb(_extract_update(args, kwargs))
+                    cost = cost_mb(update)
                 except Exception:
                     logger.debug(f"[HANDLER-QUEUED] cost estimate failed for {context}", exc_info=True)
             priority = (klass, round(float(UNKNOWN_COST_MB if cost is None else cost), 1))
@@ -451,13 +587,20 @@ def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
                 logger.warning(f"[HANDLER-DROP] {context} (background queue full)")
                 return None
 
-            with _BG_QUEUED_LOCK:
-                _BG_QUEUED[0] += 1
-            logger.info(f"[HANDLER-QUEUED] {context} (waiting={background_queue_depth()}, priority={priority})")
+            def _release_slots():
+                _BG_INFLIGHT_SEM.release()
+                if bulk_acquired:
+                    _BG_BULK_SEM.release()
+
+            owner = None
+            if cancel_if is not None:
+                try:
+                    if cancel_if(update):
+                        owner = _queue_owner(update, message_obj)
+                except Exception:
+                    logger.debug("[QUEUE] cancellation eligibility check failed", exc_info=True)
 
             def _run():
-                with _BG_QUEUED_LOCK:
-                    _BG_QUEUED[0] -= 1
                 logger.info(f"[HANDLER-START] {context}")
                 try:
                     # one private WARP tunnel per task (WARP_PER_TASK), stopped when it ends
@@ -469,18 +612,21 @@ def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None):
                 except Exception:
                     logger.exception(f"[HANDLER-CRASH] {context}")
                 finally:
-                    _BG_INFLIGHT_SEM.release()
-                    if bulk_acquired:
-                        _BG_BULK_SEM.release()
+                    _release_slots()
 
-            _BG_EXECUTOR.submit(_run, priority=priority)
-            # Important: return immediately so Pyrogram handler threads remain free.
+            executor = _BG_EXECUTOR
+            ticket = executor.submit(_run, priority=priority, owner=owner, on_cancel=_release_slots)
+            # After submission the worker or cancellation exclusively owns the slots.
+            submitted = True
+            logger.info(f"[HANDLER-QUEUED] {context} (waiting={background_queue_depth()}, priority={priority})")
+            if ticket:
+                _queue_ui(_send_queue_notice, executor, ticket, owner, message_obj)
             return None
         except Exception:
             # If we acquired but failed before submit, release to avoid capacity leak.
-            if acquired:
+            if not submitted and acquired:
                 _BG_INFLIGHT_SEM.release()
-            if bulk_acquired:
+            if not submitted and bulk_acquired:
                 _BG_BULK_SEM.release()
             logger.exception(f"[HANDLER-CRASH] {context}")
             raise

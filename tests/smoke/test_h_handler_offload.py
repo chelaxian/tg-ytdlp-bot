@@ -16,6 +16,7 @@ import threading
 import time
 import types
 from functools import wraps
+from dataclasses import dataclass
 
 REPO = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else str(__import__("pathlib").Path(__file__).resolve().parents[2])
 PASSED = []
@@ -31,11 +32,10 @@ def check(name, cond, detail=""):
 src = open(os.path.join(REPO, "HELPERS/decorators.py"), encoding="utf-8").read()
 names = {"_init_pools", "background_queue_depth", "background_handler", "_light_offload",
          "install_handler_offload", "_extract_message_arg", "_format_handler_context",
-         "_BG_EXECUTOR", "_BG_INFLIGHT_SEM", "_LIGHT_EXECUTOR", "_POOL_INIT_LOCK", "_BG_QUEUED",
-         "_BG_QUEUED_LOCK", "_OFFLOAD_WRAPPERS", "message_has_url", "_URL_RE", "light_only",
+         "_BG_EXECUTOR", "_BG_INFLIGHT_SEM", "_LIGHT_EXECUTOR", "_POOL_INIT_LOCK", "_OFFLOAD_WRAPPERS", "message_has_url", "_URL_RE", "light_only",
          "send_reply_keyboard_always", "_send_reply_keyboard_locked", "reply_keyboard_msg_ids",
          "_reply_kb_cleanup_counter", "_REPLY_KB_CLEANUP_INTERVAL", "_reply_kb_locks", "_reply_kb_locks_guard",
-         "_reply_kb_last", "_REPLY_KB_MIN_INTERVAL", "_PriorityExecutor", "PRIORITY_SINGLE",
+         "_reply_kb_last", "_REPLY_KB_MIN_INTERVAL", "_PriorityExecutor", "_QueuedJob", "PRIORITY_SINGLE",
          "_BG_BULK_SEM", "_PLAYLIST_HINTS", "_request_text", "request_priority",
          "UNKNOWN_COST_MB", "_extract_update"}
 tree = ast.parse(src)
@@ -64,7 +64,7 @@ def _task_scope(label):
 
 
 sys.modules["HELPERS.warp_tunnel"] = types.SimpleNamespace(task_scope=_task_scope)
-g = dict(os=os, threading=threading, concurrent=concurrent, wraps=wraps,
+g = dict(os=os, threading=threading, concurrent=concurrent, wraps=wraps, dataclass=dataclass,
          logger=types.SimpleNamespace(info=logs.append, warning=logs.append, exception=logs.append),
          safe_send_message=lambda *a, **k: logs.append(("busy", a)),
          safe_get_messages=lambda *_: types.SimpleNamespace())

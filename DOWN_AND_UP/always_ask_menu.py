@@ -2630,6 +2630,11 @@ def askq_cost_mb(callback_query):
     return (duration or 600) * mbps / 8
 
 
+def _askq_is_download(callback_query):
+    key = _askq_key(callback_query)
+    return bool(key) and key not in _ASKQ_NO_DOWNLOAD_KEYS and not key.startswith("other_page_")
+
+
 def _askq_needs_worker(callback_query):
     key = _askq_key(callback_query)
     return not (key in _ASKQ_LIGHT_KEYS or key.startswith("other_page_"))
@@ -2638,7 +2643,7 @@ def _askq_needs_worker(callback_query):
 @app.on_callback_query(filters.regex(r"^askq\|"))
 # @reply_with_keyboard
 # heavy (download/network): own pool, never the dispatcher threads; lighter jobs first
-@background_handler(label="askq_callback", heavy_if=_askq_needs_worker, cost_mb=askq_cost_mb)
+@background_handler(label="askq_callback", heavy_if=_askq_needs_worker, cost_mb=askq_cost_mb, cancel_if=_askq_is_download)
 def askq_callback(app, callback_query):
     messages = safe_get_messages(callback_query.from_user.id)
     from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -3987,7 +3992,7 @@ def askq_callback(app, callback_query):
 
 @app.on_callback_query(filters.regex(r"^fallback_gallery_dl\|"))
 # heavy (download/network): own pool, never the dispatcher threads
-@background_handler(label="fallback_gallery_dl_callback")
+@background_handler(label="fallback_gallery_dl_callback", cancel_if=lambda update: bool(update.data.split("|", 1)[-1]))
 def fallback_gallery_dl_callback(app, callback_query):
     """Handle fallback to gallery-dl when yt-dlp fails"""
     from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
