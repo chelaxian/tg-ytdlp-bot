@@ -162,7 +162,7 @@ class QueueCancelTests(TestCase):
             self.assertFalse(slot.acquire(blocking=False))
         handler.assert_not_called()
 
-    def test_notice_send_that_finishes_after_start_retires_button(self):
+    def test_notice_send_that_finishes_after_start_edits_text_and_button(self):
         should_run = threading.Event()
         ticket = self.executor.submit(should_run.set, owner=OWNER)
         fake_types = ModuleType("pyrogram.types")
@@ -179,6 +179,42 @@ class QueueCancelTests(TestCase):
             self.mod._send_queue_notice(self.executor, ticket, OWNER, message())
         markup = self.mod.safe_send_message.call_args.kwargs["reply_markup"]
         self.assertEqual(markup[0][0][1]["callback_data"], f"qcancel|{ticket}")
+        self.mod.safe_edit_message_text.assert_called_once_with(42, 7, MESSAGES.started, reply_markup=None)
+        self.mod.safe_edit_reply_markup.assert_not_called()
+
+    def test_notice_attached_before_start_is_edited_off_worker(self):
+        started = threading.Event()
+        ticket = self.executor.submit(started.set, owner=OWNER)
+        self.assertTrue(self.executor.attach_notice(ticket, (42, 7, MESSAGES.started)))
+        ui = self.mod._queue_ui = mock.Mock()
+        self.release.set()
+        self.assertTrue(started.wait(2))
+        ui.assert_called_once_with(self.mod._finish_queue_notice, 42, 7, MESSAGES.started)
+        self.mod.safe_edit_message_text.assert_not_called()
+
+    def test_cancel_before_send_returns_never_shows_started(self):
+        self.mod._BG_EXECUTOR = self.executor
+        download = mock.Mock()
+        ticket = self.executor.submit(download, owner=OWNER)
+        fake_types = ModuleType("pyrogram.types")
+        fake_types.InlineKeyboardButton = mock.Mock()
+        fake_types.InlineKeyboardMarkup = mock.Mock()
+
+        def send(*_args, **_kwargs):
+            self.mod.queue_cancel_callback(None, callback(ticket))
+            self.release.set()
+            return SimpleNamespace(id=1)
+
+        self.mod.safe_send_message.side_effect = send
+        with mock.patch.dict(sys.modules, {"pyrogram.types": fake_types}):
+            self.mod._send_queue_notice(self.executor, ticket, OWNER, message())
+        self.mod.safe_edit_message_text.assert_called_once_with(42, 1, MESSAGES.cancelled, reply_markup=None)
+        self.assertEqual(self.executor.queue_depth(), 0)
+        download.assert_not_called()
+
+    def test_button_is_removed_if_edit_text_cannot_complete(self):
+        self.mod.safe_edit_message_text.return_value = False
+        self.mod._finish_queue_notice(42, 7, MESSAGES.started)
         self.mod.safe_edit_reply_markup.assert_called_once_with(42, 7, reply_markup=None)
 
     def test_ignored_user_receives_no_queue_notice(self):
@@ -198,7 +234,7 @@ class QueueCancelTests(TestCase):
         self.assertFalse(re.fullmatch(self.mod.QUEUE_CANCEL_PATTERN, "qcancel|" + "f" * 31))
         self.assertFalse(re.fullmatch(self.mod.QUEUE_CANCEL_PATTERN, "askq|" + "f" * 32))
 
-    def test_all_25_bot_locales_have_four_translated_strings(self):
+    def test_all_25_bot_locales_have_five_translated_strings(self):
         router = ast.parse((ROOT / "CONFIG/LANGUAGES/language_router.py").read_text())
         available = next(
             ast.literal_eval(node.value) for node in ast.walk(router)
@@ -209,7 +245,9 @@ class QueueCancelTests(TestCase):
         self.assertEqual(len(_TRANSLATIONS), 25)
         for lang in available:
             strings = queue_messages(lang)
+            self.assertEqual(len(strings), 5)
             self.assertTrue(all(strings))
+            self.assertLess(len(strings.started), 200)
             if lang != "en":
                 self.assertTrue(all(s != en for s, en in zip(strings, MESSAGES)))
             self.assertLess(len(strings.cancelled), 200)

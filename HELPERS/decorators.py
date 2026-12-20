@@ -256,6 +256,7 @@ class _QueuedJob:
     on_cancel: object
     ticket: str | None = None
     notice: tuple | None = None
+    cancelled: bool = False
 
 
 class _PriorityExecutor:
@@ -304,6 +305,11 @@ class _PriorityExecutor:
         with self._cv:
             return ticket in self._pending
 
+    def pending_job(self, ticket):
+        with self._cv:
+            entry = self._pending.get(ticket)
+            return entry[2] if entry is not None else None
+
     def attach_notice(self, ticket, notice):
         with self._cv:
             entry = self._pending.get(ticket)
@@ -319,6 +325,7 @@ class _PriorityExecutor:
                 return False
             # Dequeue and cancellation use the same lock. No running task can
             # be cancelled, and cancelled tasks release their slots immediately.
+            entry[2].cancelled = True
             self._queue.remove(entry)
             self._heapq.heapify(self._queue)
             del self._pending[ticket]
@@ -345,7 +352,7 @@ class _PriorityExecutor:
             priority, job = self._take()
             try:
                 if job.notice is not None:
-                    _queue_ui(_retire_queue_notice, *job.notice)
+                    _queue_ui(_finish_queue_notice, *job.notice)
                 job.fn(*job.args)
             except Exception:
                 logger.exception("[WORKERS] heavy task crashed")
@@ -465,7 +472,12 @@ def _queue_owner(update, message):
     return None
 
 
-def _retire_queue_notice(chat_id, message_id):
+def _finish_queue_notice(chat_id, message_id, text):
+    try:
+        if safe_edit_message_text(chat_id, message_id, text, reply_markup=None):
+            return
+    except Exception:
+        logger.debug("[QUEUE] could not edit queue notice", exc_info=True)
     try:
         safe_edit_reply_markup(chat_id, message_id, reply_markup=None)
     except Exception:
@@ -480,7 +492,8 @@ def _send_queue_notice(executor, ticket, owner, message):
         if (not executor.is_pending(ticket) or is_user_ignored(message)
                 or user_id not in Config.ADMIN and is_user_blocked(message, notify=False)):
             return
-        if not executor.is_pending(ticket):
+        job = executor.pending_job(ticket)
+        if job is None:
             return
         messages = queue_messages(safe_get_messages(user_id).language_code)
         markup = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -489,9 +502,13 @@ def _send_queue_notice(executor, ticket, owner, message):
         notice = safe_send_message(chat_id, messages.waiting, reply_markup=markup, message=message)
         if notice is not None:
             message_id = getattr(notice, "id", None)
-            if message_id is not None and not executor.attach_notice(ticket, (chat_id, message_id)):
-                # Worker may have started, or a tap arrived before send returned.
-                _retire_queue_notice(chat_id, message_id)
+            if message_id is not None:
+                attached = executor.attach_notice(ticket, (chat_id, message_id, messages.started))
+                # Failed attachment means the job has already left the queue.
+                # A winning cancellation owns the final edit, even if the
+                # callback reached us before the send RPC returned.
+                if not attached and not job.cancelled:
+                    _finish_queue_notice(chat_id, message_id, messages.started)
     except Exception:
         logger.debug("[QUEUE] could not send queue notice", exc_info=True)
 
@@ -508,8 +525,7 @@ def queue_cancel_callback(_client, callback_query):
         safe_callback_answer(callback_query, messages.cancelled if cancelled else messages.unavailable)
     finally:
         if cancelled:
-            safe_edit_message_text(owner[0], message.id, messages.cancelled, reply_markup=None)
-            _retire_queue_notice(owner[0], message.id)
+            _finish_queue_notice(owner[0], message.id, messages.cancelled)
 
 
 def background_handler(func=None, *, label=None, heavy_if=None, cost_mb=None, cancel_if=None):
