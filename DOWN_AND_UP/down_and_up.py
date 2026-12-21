@@ -23,7 +23,7 @@ from HELPERS.download_status import acquire_download_slot, set_active_download, 
 from HELPERS.safe_messeger import safe_delete_messages, safe_edit_message_text, safe_forward_messages
 from HELPERS.filesystem_hlp import create_protection_file, sanitize_filename, sanitize_filename_strict, cleanup_user_temp_files, cleanup_subtitle_files, create_directory, check_disk_space
 from DOWN_AND_UP.ffmpeg import get_duration_thumb, get_video_info_ffprobe, embed_subs_to_video, create_default_thumbnail, split_video_2
-from DOWN_AND_UP.sender import send_videos, is_user_blocked_flagged, clear_user_blocked_flag, get_last_send_failure
+from DOWN_AND_UP.sender import send_videos, is_user_blocked_flagged, clear_user_blocked_flag, get_last_send_failure, get_user_args
 from DATABASE.firebase_init import write_logs
 from URL_PARSERS.tags import generate_final_tags, save_user_tags
 from services.stats_events import update_download_progress
@@ -64,6 +64,51 @@ app = get_app()
 # Last-resort format selector after "Requested format is not available":
 # yt-dlp's own default, which also works when no pre-merged format exists.
 FORMAT_FALLBACK_SELECTOR = 'bv*+ba/b'
+
+
+def _selected_m4a_path(info, download_dir):
+    """Find the finished M4A for this item, not a sibling playlist item (#579)."""
+    selections = [info]
+    for key in ("requested_formats", "requested_downloads"):
+        entries = info.get(key) or []
+        if not isinstance(entries, (tuple, list)):
+            return None
+        selections.extend(entries)
+    # Reject muxed selections and ambiguous metadata. A bare /best fallback
+    # may select a video on the next playlist item, even with the same /format.
+    if not all(
+        isinstance(stream, dict)
+        and stream.get("vcodec") == "none"
+        and isinstance(stream.get("acodec"), str)
+        and stream["acodec"].lower() not in ("", "none", "unknown")
+        for stream in selections
+    ):
+        return None
+    item_id = info.get("id")
+    if not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
+        return None
+    directory = os.path.realpath(download_dir)
+    path = os.path.join(directory, f"vid_{item_id}.m4a")
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        if not 0 < os.path.getsize(path) <= 2000 * 1024 * 1024:
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _send_selected_m4a(app, message, path, info):
+    user_id = message.chat.id
+    reply = ReplyParameters(message_id=message.id)
+    if get_user_args(user_id).get("send_as_file", False):
+        return timed_upload(lambda: app.send_document(chat_id=user_id, document=path, reply_parameters=reply))
+    return timed_upload(lambda: app.send_audio(
+        chat_id=user_id, audio=path,
+        title=str(info.get("original_title") or info.get("title") or "")[:64],
+        reply_parameters=reply,
+    ))
 
 
 def _retry_backoff_seconds(n):
@@ -3577,6 +3622,32 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     logger.info(f"Skipping video {current_index} due to network error, continuing with remaining playlist items")
                     continue
                 break
+
+            # A manual selector can resolve to audio without containing
+            # "/bestaudio". Preserve the actual stream and leave video fallbacks
+            # untouched. Explicit video trims keep their existing handling.
+            selected_m4a = None
+            if format_override and not download_sections and not match_filter_rejection[0]:
+                selected_m4a = _selected_m4a_path(info_dict, user_dir_name)
+            if selected_m4a:
+                try:
+                    audio_msg = _send_selected_m4a(app, message, selected_m4a, info_dict)
+                    if not getattr(audio_msg, "id", None):
+                        raise RuntimeError("Telegram returned no audio message")
+                except Exception as audio_error:
+                    _request_failed = True
+                    logger.warning("Could not send selected M4A: %s", audio_error)
+                    send_error_to_user(message, safe_get_messages(user_id).ERROR_SENDING_VIDEO_MSG.format(
+                        error=sanitize_error_message(str(audio_error))))
+                    continue
+                _delivery_confirmed = True
+                successful_uploads += 1
+                daily_quota.record(message, daily_quota.VIDEO)
+                try:
+                    write_logs(message, url, os.path.basename(selected_m4a))
+                except Exception as log_error:
+                    logger.warning("Audio was sent but could not be logged: %s", log_error)
+                continue
 
             successful_uploads += 1
 
