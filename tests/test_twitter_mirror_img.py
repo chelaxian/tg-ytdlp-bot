@@ -10,6 +10,8 @@
 4) image_cmd source wires resolve_twitter_mirror_url right after
    _normalize_img_url.
 """
+import unittest
+import os
 import importlib.util
 import json
 import subprocess
@@ -17,7 +19,8 @@ import sys
 import types
 
 
-sys.path.insert(0, '/root/projects/tg-ytdlp-bot')
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _REPO)
 
 # Stub CONFIG.config (git-ignored locally) before importing normalizer
 cfg_stub = types.ModuleType('CONFIG.config')
@@ -34,7 +37,7 @@ sys.modules.setdefault('CONFIG', pkg)
 sys.modules.setdefault('CONFIG.config', cfg_stub)
 
 spec = importlib.util.spec_from_file_location(
-    'normalizer_under_test', '/root/projects/tg-ytdlp-bot/URL_PARSERS/normalizer.py')
+    'normalizer_under_test', os.path.join(_REPO, 'URL_PARSERS', 'normalizer.py'))
 norm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(norm)
 
@@ -67,7 +70,7 @@ for src, expected in cases:
     check(f'mirror {src}', norm.resolve_twitter_mirror_url(src) == expected)
 
 # 2) _twitter_cfg_extras semantics via source-level exec of just those funcs
-gh_src = open('/root/projects/tg-ytdlp-bot/DOWN_AND_UP/gallery_dl_hook.py',
+gh_src = open(os.path.join(_REPO, 'DOWN_AND_UP', 'gallery_dl_hook.py'),
               encoding='utf-8').read()
 ns = {'__name__': 'gh_funcs'}
 # extract the two functions + their imports from module source
@@ -95,10 +98,17 @@ check('cfg merge in get_image_info',
       gh_src.count('[_sub] = dict(_opts)') + gh_src.count('.update(_twitter_cfg_extras(url))') >= 4)
 
 # 4) image_cmd wiring
-img_src = open('/root/projects/tg-ytdlp-bot/COMMANDS/image_cmd.py',
+img_src = open(os.path.join(_REPO, 'COMMANDS', 'image_cmd.py'),
                encoding='utf-8').read()
 check('image_cmd resolves mirror',
       'resolve_twitter_mirror_url' in img_src and '_normalize_img_url(url)' in img_src)
 
 print(('OK: all checks passed' if not failures else f'FAILURES: {failures}'))
-sys.exit(0 if not failures else 1)
+if __name__ == '__main__':
+    sys.exit(0 if not failures else 1)
+
+
+class TwitterMirrorImgChecks(unittest.TestCase):
+    """unittest entry: fail when any check above failed."""
+    def test_all_checks_passed(self):
+        self.assertEqual(len(failures), 0, f'{len(failures)} check(s) failed: {failures}')

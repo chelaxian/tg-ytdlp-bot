@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-SOURCE = Path(__file__).resolve().parent / 'COMMANDS' / 'image_cmd.py'
+SOURCE = Path(__file__).resolve().parent.parent / 'COMMANDS' / 'image_cmd.py'
 
 
 def run_cache_path(manual_range, cached):
