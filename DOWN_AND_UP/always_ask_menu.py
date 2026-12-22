@@ -8117,8 +8117,10 @@ def down_and_up_with_format(app, message, url, fmt, tags_text, quality_key=None,
     
     # Check if LINK mode is enabled - if yes, get direct link instead of downloading
     user_id = message.chat.id
+    link_mode_active = False
     try:
         if get_link_mode(user_id):
+            link_mode_active = True
             logger.info(f"LINK mode enabled for user {user_id}, getting direct link instead of downloading")
             
             # Import link function
@@ -8179,7 +8181,10 @@ def down_and_up_with_format(app, message, url, fmt, tags_text, quality_key=None,
             return
     except Exception as e:
         logger.error(f"Error checking LINK mode for user {user_id}: {e}")
-        # Continue with normal download if LINK mode check fails
+        # As in down_and_up/down_and_audio, a LINK request must not fall
+        # through to a media download after extraction, send or logging fails.
+        if link_mode_active:
+            return
 
     # Check if format contains /bestaudio (audio-only format)
     logger.info(f"Checking format: {fmt} for /bestaudio")
