@@ -103,12 +103,27 @@ def _send_selected_m4a(app, message, path, info):
     user_id = message.chat.id
     reply = ReplyParameters(message_id=message.id)
     if get_user_args(user_id).get("send_as_file", False):
-        return timed_upload(lambda: app.send_document(chat_id=user_id, document=path, reply_parameters=reply))
-    return timed_upload(lambda: app.send_audio(
-        chat_id=user_id, audio=path,
-        title=str(info.get("original_title") or info.get("title") or "")[:64],
-        reply_parameters=reply,
-    ))
+        def upload():
+            return app.send_document(chat_id=user_id, document=path, reply_parameters=reply)
+    else:
+        def upload():
+            return app.send_audio(
+                chat_id=user_id, audio=path,
+                title=str(info.get("original_title") or info.get("title") or "")[:64],
+                reply_parameters=reply,
+            )
+
+    # Match the normal video sender: size/progress-aware timeout, de-duplication
+    # while a prior upload is alive, and at most two retries for short waits.
+    # Only a definite FloodWait is retried; a timed-out upload can finish late.
+    for attempt in range(3):
+        try:
+            return timed_upload(upload, file_path=path, dedup_key=(user_id, path))
+        except FloodWait as wait:
+            if wait.value > 120 or attempt == 2:
+                raise
+            logger.warning("FloodWait (%ss) for selected M4A, retrying", wait.value)
+            time.sleep(wait.value + 1)
 
 
 def _retry_backoff_seconds(n):
@@ -3634,6 +3649,18 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     audio_msg = _send_selected_m4a(app, message, selected_m4a, info_dict)
                     if not getattr(audio_msg, "id", None):
                         raise RuntimeError("Telegram returned no audio message")
+                except FloodWait as wait:
+                    _request_failed = True
+                    # Stop this request before starting another playlist item.
+                    # Persist the wait before any attempt to notify the user.
+                    _write_flood_wait_file(user_id, wait.value)
+                    logger.warning("FloodWait (%ss) for selected M4A, stopping request", wait.value)
+                    try:
+                        safe_edit_message_text(user_id, proc_msg_id,
+                            safe_get_messages(user_id).RATE_LIMIT_WITH_TIME_MSG.format(time=f"{wait.value}s"))
+                    except Exception as notice_error:
+                        logger.debug("Could not show selected M4A wait: %s", notice_error)
+                    return
                 except Exception as audio_error:
                     _request_failed = True
                     logger.warning("Could not send selected M4A: %s", audio_error)
