@@ -607,6 +607,12 @@ def _patch_ytdlp() -> None:
                     # tunnel already prefers IPv6 egress on its own
                     if params.get("source_address") == "::":
                         params.pop("source_address")
+                elif not params.get("source_address"):
+                    # Direct fallback. yt-dlp tries every AAAA address first,
+                    # socket_timeout seconds each; on hosts whose direct IPv6
+                    # is a black hole that is 8 min per YouTube request. Same
+                    # as --force-ipv4; an explicit user choice is kept.
+                    params["source_address"] = "0.0.0.0"
         return original(self, params, *args, **kwargs)
 
     __init__._warp_hook = True
@@ -635,10 +641,18 @@ def _patch_gallery_dl() -> None:
 
 def _patch_requests() -> None:
     import requests
+    from urllib3.util import connection as u3_connection
     cls = requests.Session
     if getattr(cls.request, "_warp_hook", False):
         return
     original = cls.request
+    original_family = u3_connection.allowed_gai_family
+
+    def allowed_gai_family():
+        # set only while a task request goes direct (see request() below)
+        return socket.AF_INET if getattr(_local, "ipv4_only", False) else original_family()
+
+    u3_connection.allowed_gai_family = allowed_gai_family
 
     def request(self, method, url, *args, **kwargs):
         # only inside a user task, only for external hosts, never over an
@@ -652,6 +666,12 @@ def _patch_requests() -> None:
                 proxy = proxy_url()
                 if proxy:
                     kwargs["proxies"] = {"http": proxy, "https": proxy}
+                else:  # direct fallback: do not wait for dead IPv6 addresses
+                    _local.ipv4_only = True
+                    try:
+                        return original(self, method, url, *args, **kwargs)
+                    finally:
+                        _local.ipv4_only = False
         return original(self, method, url, *args, **kwargs)
 
     request._warp_hook = True
