@@ -253,17 +253,26 @@ class Tunnel:
     def start(self) -> "Tunnel":
         """Start a tunnel whose egress was not seen among the latest ones."""
         rerolls = max(0, int(_cfg("WARP_REROLL_ATTEMPTS")))
-        for attempt in range(rerolls + 1):
-            self._start_once()
-            if _egress_is_fresh(self.egress) or attempt == rerolls:
-                if not _egress_is_fresh(self.egress):
-                    logger.warning(f"[WARP] {self.label}: egress {self.egress} repeats a recent one "
-                                   f"after {rerolls} re-rolls")
-                _remember_egress(self.egress)
-                return self
-            logger.info(f"[WARP] {self.label}: egress {self.egress} was used recently, re-rolling")
-            self._kill()
-        return self
+        try:
+            for attempt in range(rerolls + 1):
+                self._start_once()
+                if _egress_is_fresh(self.egress) or attempt == rerolls:
+                    if not _egress_is_fresh(self.egress):
+                        logger.warning(f"[WARP] {self.label}: egress {self.egress} repeats a recent one "
+                                       f"after {rerolls} re-rolls")
+                    _remember_egress(self.egress)
+                    return self
+                logger.info(f"[WARP] {self.label}: egress {self.egress} was used recently, re-rolling")
+                self._kill()
+            return self
+        except Exception:
+            # A failed startup never enters _active, so nobody else will
+            # dispose of its process and key file. Clean up here.
+            try:
+                self.stop()
+            except Exception:
+                logger.warning("[WARP] failed-start cleanup did not complete")
+            raise
 
     def _start_once(self) -> "Tunnel":
         self._write_conf()
@@ -271,27 +280,29 @@ class Tunnel:
         self.proc = _spawn([str(_cfg("WARP_WIREPROXY_BIN")), "-c", self._conf, "-s"], self._log)
         deadline = t0 + float(_cfg("WARP_STARTUP_TIMEOUT"))
         last_err = None
-        while time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
             if self.proc.poll() is not None:
                 raise RuntimeError(f"wireproxy exited with {self.proc.returncode}: {self._tail_log()}")
             try:
-                self.egress = self._probe()
+                # A final 3s HTTP probe used to begin at ~9.5s, overshooting
+                # WARP_STARTUP_TIMEOUT. Limit each probe to the remaining budget.
+                self.egress = self._probe(timeout=min(3.0, remaining))
                 self.started_at = time.monotonic()
                 self.startup_ms = (self.started_at - t0) * 1000
                 return self
             except Exception as e:
                 last_err = e
-                time.sleep(0.1)
+                time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
         self._kill()
         raise RuntimeError(f"WARP tunnel not ready in {_cfg('WARP_STARTUP_TIMEOUT')}s: {last_err}")
 
-    def _probe(self) -> Optional[str]:
+    def _probe(self, timeout: float = 3.0) -> Optional[str]:
         probe = _cfg("WARP_PROBE_URL")
         if not probe:
-            with socket.create_connection((self.host, self.port), timeout=1):
+            with socket.create_connection((self.host, self.port), timeout=min(1.0, timeout)):
                 return None
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": self.url, "https": self.url}))
-        with opener.open(probe, timeout=3) as r:
+        with opener.open(probe, timeout=timeout) as r:
             body = r.read(4096).decode("utf-8", "replace")
         for line in body.splitlines():
             if line.startswith("ip="):
@@ -358,26 +369,50 @@ class TaskScope:
         self._lock = threading.Lock()
         self.opened = time.monotonic()
         self.rotations = 0
+        self._recovery_after_rotation = False
+        self._fallback_only = False
+        self._fallback_direct = False
+
+    def _fallback(self) -> Optional[str]:
+        # Keep the existing shared/direct fallback order, but don't restart a
+        # failed private tunnel for every HTTP request in this same task.
+        self._fallback_only = True
+        if self._fallback_direct:
+            return None
+        url = _shared_proxy_url()
+        if url is None:
+            # Avoid changing a chosen direct fallback route halfway through a
+            # download. A new handler/task will independently try WARP again.
+            self._fallback_direct = True
+        return url
 
     def proxy_url(self) -> Optional[str]:
         with self._lock:
             if self.tunnel is not None and self.tunnel.alive():
                 return self.tunnel.url
+            if self._fallback_only:
+                return self._fallback()
+            attempts_left = 2
             if self.tunnel is not None:  # died: same port, new session
+                # A rotation already attempted a start. Allow one recovery,
+                # rather than restart + two more fresh tunnels on top of it.
+                attempts_left = 0 if self._recovery_after_rotation else 1
                 try:
-                    return self.tunnel.restart().url
+                    url = self.tunnel.restart().url
+                    self._recovery_after_rotation = False
+                    return url
                 except Exception as e:
-                    # Recoverable: the caller falls back to the shared tunnel /
-                    # direct connection, so this is not a download failure.
-                    # Keep out of ERROR selections (issue #524).
                     logger.warning(f"[WARP] restart for {self.label} failed: {e}")
                     self._release()
+                    if not attempts_left:
+                        return self._fallback()
             if not self._has_slot:
                 self._has_slot = _slot_sem().acquire(timeout=float(_cfg("WARP_SLOT_WAIT_SECONDS")))
                 if not self._has_slot:
                     logger.warning(f"[WARP] all {_cfg('WARP_MAX_TUNNELS')} tunnels busy; {self.label} uses the shared tunnel")
+                    # Slot pressure is not an actual startup failure.
                     return _shared_proxy_url()
-            for attempt in (1, 2):
+            for attempt in range(1, attempts_left + 1):
                 try:
                     tunnel = Tunnel(self.label).start()
                     with _active_lock:
@@ -388,10 +423,9 @@ class TaskScope:
                                 f"egress={tunnel.egress or '?'} (active={active})")
                     return tunnel.url
                 except Exception as e:
-                    # Recoverable: attempt 2 or the shared tunnel follows (issue #524).
-                    logger.warning(f"[WARP] tunnel for {self.label} failed (attempt {attempt}/2): {e}")
+                    logger.warning(f"[WARP] tunnel for {self.label} failed (attempt {attempt}/{attempts_left}): {e}")
             self._release()
-            return _shared_proxy_url()
+            return self._fallback()
 
     def rotate(self, reason: str = "") -> Optional[str]:
         """Give this task a new egress IP (same proxy URL); other tasks are untouched.
@@ -402,15 +436,20 @@ class TaskScope:
         downloading it: the media URLs are bound to the egress that got them.
         """
         with self._lock:
-            if self.tunnel is None:
+            if self.tunnel is None or not self.tunnel.alive():
+                # proxy_url owns recovery of a dead tunnel. Repeated rotate
+                # calls must not independently repeat the same startup wait.
                 return None
             old = self.tunnel.egress
             try:
                 self.tunnel.restart()
             except Exception as e:
-                # Recoverable: the task keeps its old egress IP (issue #524).
+                # restart() killed the old process before attempting a new one.
+                # It is NOT a usable old egress; proxy_url may recover once.
+                self._recovery_after_rotation = True
                 logger.warning(f"[WARP] rotate for {self.label} failed: {e}")
                 return None
+            self._recovery_after_rotation = False
             self.rotations += 1
             logger.info(f"[WARP] rotated {self.label} ({reason or 'retry'}): {old} -> {self.tunnel.egress}")
             return self.tunnel.egress or "?"
@@ -500,7 +539,13 @@ def _shared_proxy_url() -> Optional[str]:
             logger.info(f"[WARP] shared tunnel up, egress={tunnel.egress or '?'}")
             return tunnel.url
         except Exception as e:
-            # Recoverable: the request goes direct and can still succeed (issue #524).
+            # Recoverable: the existing direct fallback remains in place.
+            if tunnel is not None:
+                try:
+                    tunnel.stop()
+                except Exception:
+                    logger.warning("[WARP] failed shared-tunnel cleanup did not complete")
+            _shared.pop("t", None)
             logger.warning(f"[WARP] shared tunnel failed: {e}; request goes direct")
             return None
 
