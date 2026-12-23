@@ -1,4 +1,4 @@
-from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.cookie_file import validated_cookie_options, select_scoped_cookie_options
 # Version: 1.0.1
 # ########################################
 # Download_and_up function
@@ -1838,6 +1838,13 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 pass
 
             ytdl_opts = {**common_opts, **attempt_opts}
+            # The YouTube retry wrapper explicitly selects a validated cookie
+            # file (possibly a live-browser temporary jar). Do not silently
+            # reuse the persisted user jar or stale attempt_opts instead.
+            if is_youtube_url(url):
+                ytdl_opts = select_scoped_cookie_options(
+                    ytdl_opts, no_cookie=is_no_cookie_domain(url)
+                )
             ytdl_opts['windowsfilenames'] = True
             ytdl_opts['trim_file_name'] = min(int(ytdl_opts.get('trim_file_name') or 100), 100)
             
