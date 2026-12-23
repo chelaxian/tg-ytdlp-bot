@@ -91,3 +91,13 @@ def memoized(key, compute):
     if key not in state["memo"]:
         state["memo"][key] = compute()
     return state["memo"][key]
+
+def interactive_http_policy(timeout, retries):
+    """Bound connect/read phases of optional menu HTTP work, not the entire menu.
+
+    Keep existing network behavior outside this request-local trace.
+    Disable the adapter's automatic retry only for interactive requests.
+    """
+    if _active.get() is None:
+        return timeout, retries
+    return (min(timeout, 3), min(timeout, 5)), 0
