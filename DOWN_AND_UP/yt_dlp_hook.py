@@ -1,4 +1,5 @@
 from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.ask_latency import stage, start_stage, end_stage
 # --- receiving formats and metadata via yt-dlp ---
 import os
 import yt_dlp
@@ -109,6 +110,7 @@ def get_video_formats(url, user_id=None, playlist_start_index=1, cookies_already
 
 
 def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cookies_already_checked=False, use_proxy=False, playlist_end_index=None):
+    start_stage("format_prepare")
     # ДЕТАЛЬНОЕ ЛОГИРОВАНИЕ ДЛЯ ОТЛАДКИ
     logger.info(f"🔍 [DEBUG] get_video_formats вызвана с параметрами:")
     logger.info(f"   url: {url}")
@@ -161,7 +163,7 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
     ytdl_opts = {
         'quiet': True,
         'skip_download': True,
-        'forcejson': True,
+        # extract_info returns the metadata directly; do not serialize it to stdout.
         'no_warnings': True,
         'extract_flat': False,
         'simulate': True,
@@ -290,7 +292,9 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
                             if ok and content and len(content) <= 100 * 1024:
                                 with open(user_cookie_path, "wb") as cf:
                                     cf.write(content)
-                                if test_youtube_cookies_on_url(user_cookie_path, url, user_id):
+                                with stage("cookie_validation"):
+                                    cookie_ok = test_youtube_cookies_on_url(user_cookie_path, url, user_id)
+                                if cookie_ok:
                                     cookie_file = user_cookie_path
                                     logger.info(
                                         safe_get_messages(user_id).YTDLP_YOUTUBE_COOKIES_FROM_SOURCE_WORK_MSG.format(
@@ -355,7 +359,9 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
                         if ok and content and len(content) <= 100 * 1024:
                             with open(user_cookie_path, "wb") as cf:
                                 cf.write(content)
-                            if test_youtube_cookies_on_url(user_cookie_path, url, user_id):
+                            with stage("cookie_validation"):
+                                cookie_ok = test_youtube_cookies_on_url(user_cookie_path, url, user_id)
+                            if cookie_ok:
                                 cookie_file = user_cookie_path
                                 logger.info(f"YouTube cookies from source {i} work on user's URL for format detection for user {user_id} - saved to user folder")
                                 success = True
@@ -444,8 +450,9 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
         logger.info(f"   url: {url}")
         logger.info(f"   opts keys: {list(opts.keys())}")
 
-        with yt_dlp.YoutubeDL(validated_cookie_options(opts)) as ydl:
-            info = ydl.extract_info(url, download=False)
+        with stage("extract_attempt"):
+            with yt_dlp.YoutubeDL(validated_cookie_options(opts)) as ydl:
+                info = ydl.extract_info(url, download=False)
 
         logger.info(f"✅ [DEBUG] extract_info_operation: извлечение завершено")
         logger.info(f"   info type: {type(info)}")
@@ -492,10 +499,13 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
         return info
 
     # --- First (and normally the only) extraction ---
+    end_stage("format_prepare")
     try:
-        result = extract_info_operation(ytdl_opts)
+        with stage("extract_initial"):
+            result = extract_info_operation(ytdl_opts)
     except yt_dlp.utils.DownloadError as e:
-        return _recover_from_download_error(e, url, user_id, ytdl_opts, extract_info_operation)
+        with stage("format_recovery"):
+            return _recover_from_download_error(e, url, user_id, ytdl_opts, extract_info_operation)
     except Exception as e:
         # yt-dlp can raise non-DownloadError exceptions during extraction
         # (e.g. an internal TypeError when the GoogleDriveFolder extractor
@@ -643,9 +653,10 @@ def _recover_from_download_error(first_error, url, user_id, ytdl_opts, extract_i
         if is_youtube_cookie_error(error_text):
             logger.info(f"YouTube cookie error detected in get_video_formats for user {user_id}, attempting automatic retry")
             try:
-                retry_result = retry_download_with_different_cookies(
-                    user_id, url, extract_info_operation, ytdl_opts.copy()
-                )
+                with stage("cookie_recovery"):
+                    retry_result = retry_download_with_different_cookies(
+                        user_id, url, extract_info_operation, ytdl_opts.copy()
+                    )
             except yt_dlp.utils.DownloadError as retry_e:
                 last_error, error_text, retry_result = retry_e, str(retry_e), None
             if retry_result is not None:

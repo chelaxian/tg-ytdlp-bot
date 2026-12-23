@@ -1,4 +1,5 @@
 from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.ask_latency import memoized, stage
 # Subtitles command
 from HELPERS.safe_messeger import safe_callback_answer
 import yt_dlp
@@ -106,8 +107,7 @@ def get_or_compute_subs_langs(user_id: int, url: str):
                 return list(normal or []), list(auto or [])
 
         # Otherwise compute once and persist
-        normal = get_available_subs_languages(url, user_id, auto_only=False)
-        auto   = get_available_subs_languages(url, user_id, auto_only=True)
+        normal, auto = _get_subtitle_language_pair(url, user_id)
         try:
             from DOWN_AND_UP.always_ask_menu import save_subs_langs_cache
             save_subs_langs_cache(user_id, url, normal, auto)
@@ -690,12 +690,11 @@ def check_subs_availability(url, user_id, quality_key=None, return_type=False):
             return _cache_get(cache_key)
 
         # We check the usual subtitles
-        available_normal = get_available_subs_languages(url, user_id, auto_only=False)
+        available_normal, available_auto = _get_subtitle_language_pair(url, user_id)
         has_normal = lang_match(subs_lang, available_normal) is not None
         logger.info(f"check_subs_availability: normal subs - available={available_normal}, has_normal={has_normal}")
 
         # Check auto -associated subtitles
-        available_auto = get_available_subs_languages(url, user_id, auto_only=True)
         has_auto = lang_match(subs_lang, available_auto) is not None
         logger.info(f"check_subs_availability: auto subs - available={available_auto}, has_auto={has_auto}")
 
@@ -931,10 +930,25 @@ def save_user_subs_auto_mode(user_id, auto_enabled):
     clear_subs_check_cache(user_id)
 
 
-def get_available_subs_languages(url, user_id=None, auto_only=False):
+def _get_subtitle_language_pair(url, user_id):
+    # Both language lists come from the same yt-dlp response. Within the menu,
+    # memoize even an empty result instead of repeating it for every quality.
+    def fetch():
+        with stage("subtitles"):
+            pair = get_available_subs_languages(url, user_id, return_pair=True)
+            if pair is not None:
+                return pair
+            # Preserve the old second (auto-only) attempt when the first
+            # extraction failed transiently. A successful empty response or
+            # rate limit is not retried.
+            return [], get_available_subs_languages(url, user_id, auto_only=True)
+    return memoized(("subtitle_languages", user_id, url), fetch)
+
+
+def get_available_subs_languages(url, user_id=None, auto_only=False, *, return_pair=False):
     """Returns a list of available languages of subtitles. Circrats 429 and 'Requested Format ...'."""
     if subtitles_rate_limited(url, user_id):
-        return []
+        return ([], []) if return_pair else []
 
     MAX_RETRIES = 2
     def backoff(i):  # short, because the listing itself usually does not meet the limits
@@ -1034,21 +1048,23 @@ def get_available_subs_languages(url, user_id=None, auto_only=False):
                     logger.info(f"get_available_subs_languages: timedtext fallback normal={tt_normal}, auto={tt_auto}")
                     _subs_check_cache[f"{url}_{user_id}_normal_langs"] = tt_normal
                     _subs_check_cache[f"{url}_{user_id}_auto_langs"] = tt_auto
-                    return tt_auto if auto_only else tt_normal
-            return result
+                    return (tt_normal, tt_auto) if return_pair else (tt_auto if auto_only else tt_normal)
+            return (list(set(normal)), list(set(auto))) if return_pair else result
 
         except yt_dlp.utils.DownloadError as e:
             if "429" in str(e) or "too many requests" in str(e).lower():
                 block_subtitles(url, user_id)
                 logger.warning("Subtitle listing rate-limited; skipping subtitles for this URL for one hour")
-                return []
+                return ([], []) if return_pair else []
             logger.error(LoggerMsg.SUBS_DOWNLOAD_ERROR_GETTING_SUBTITLES_LOG_MSG.format(e=e))
             break
         except Exception as e:
             logger.error(LoggerMsg.SUBS_UNEXPECTED_ERROR_GETTING_SUBTITLES_LOG_MSG.format(e=e))
             break
 
-    return []
+    # Distinguish an extraction failure from a valid empty response when
+    # requesting both lists. The legacy list API still returns [].
+    return None if return_pair else []
 
 
 def force_fix_arabic_encoding(srt_path: str, lang: str | None = None):
