@@ -36,13 +36,13 @@ def find_cached_thumbnail(directory, url, video_id, *, user_root):
     """
     if not isinstance(video_id, str) or not _SAFE_ID.fullmatch(video_id) or video_id.lower() in {"unknown", "none", "null", "default"}:
         return None
-    if not directory:
+    if not directory or not isinstance(url, str):
         return None
     try:
         host = (urlparse(url).hostname or "").lower()
+        base = Path(directory)
     except (TypeError, ValueError):
         return None
-    base = Path(directory)
     names = []
     if host in ("youtube.com", "youtu.be") or host.endswith((".youtube.com", ".youtu.be")):
         if not _YT_ID.fullmatch(video_id):

@@ -25,6 +25,10 @@ class CachedThumbnailTests(unittest.TestCase):
         Image.new("RGB", (64, 48), "blue").save(p, format=fmt)
         return p
 
+    def test_invalid_path_or_url_is_optional(self):
+        self.assertIsNone(find_cached_thumbnail(self.root, b"https://youtube.com", VID, user_root=self.root))
+        self.assertIsNone(find_cached_thumbnail(object(), URL, VID, user_root=self.root))
+
     def test_exact_valid_jpeg_reused(self):
         photo = self.image(f"yt_thumb_{VID}.jpg")
         self.assertEqual(Path(find_cached_thumbnail(self.root, URL, VID, user_root=self.root)), photo)
