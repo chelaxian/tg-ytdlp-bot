@@ -1,4 +1,5 @@
 from HELPERS.atomic_io import atomic_write_json
+from HELPERS.ask_latency import trace_menu, stage, start_stage, end_stage, cache_hit, menu_sent
 # --- Callback Processor ---
 import os
 import hashlib
@@ -5204,6 +5205,7 @@ def delete_processing_message(app, user_id, proc_msg):
     else:
         logger.debug(f"No processing message to delete for user {user_id} (already removed)")
 
+@trace_menu(logger)
 def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, download_dir=None, original_message_id=None):
     """Show quality selection menu for video"""
     # ДЕТАЛЬНОЕ ЛОГИРОВАНИЕ ДЛЯ ОТЛАДКИ
@@ -5405,7 +5407,9 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
         else:
             cached_qualities = _user_cached_qualities(url, user_id) if not send_as_file else set()
         # Try load cached info first to make UI instant
-        info = load_ask_info(user_id, url)
+        with stage("ask_cache"):
+            info = load_ask_info(user_id, url)
+        cache_hit(bool(info))
         if not info:
             logger.info(f"🔍 [DEBUG] Загружаем информацию о видео через get_video_formats")
             logger.info(f"   url: {url}")
@@ -5422,7 +5426,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
             from DOWN_AND_UP.yt_dlp_hook import get_video_formats
             
             try:
-                info = get_video_formats(url, user_id, playlist_start_index, cookies_already_checked=True, playlist_end_index=playlist_end_index)
+                with stage("formats"):
+                    info = get_video_formats(url, user_id, playlist_start_index, cookies_already_checked=True, playlist_end_index=playlist_end_index)
                 logger.info(f"✅ [DEBUG] get_video_formats выполнен успешно")
                 # Clear per-URL extraction-failure cache on success (issue #445).
                 # get_video_formats() reports most failures as an {'error': ...}
@@ -5684,6 +5689,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
         
         # Check if we're in a private chat (paid media only works in private chats)
         is_private_chat = getattr(message.chat, "type", None) == enums.ChatType.PRIVATE
+        start_stage("thumbnail")
         thumb_path = None
         # Use download directory if available, otherwise fallback to user directory
         download_dir = get_user_download_dir(user_id)
@@ -5764,6 +5770,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                         pass
             except Exception:
                 pass
+        end_stage("thumbnail")
+        start_stage("keyboard_build")
         # At this point, lack of thumbnail must NOT block further UI
         # --- Detect available audio dubs (languages) once per menu open ---
         filters_state = get_filters(user_id)
@@ -7261,6 +7269,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
         cap = _truncate_caption(cap)
         
         keyboard = InlineKeyboardMarkup(keyboard_rows)
+        end_stage("keyboard_build")
+        start_stage("telegram_send")
         # cap now contains dynamic hints based on actual buttons
         # Replace current menu in-place if possible
         if cb is not None and getattr(cb, 'message', None):
@@ -7270,6 +7280,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                     cb.edit_message_caption(caption=cap, parse_mode=enums.ParseMode.HTML, reply_markup=keyboard)
                 else:
                     cb.edit_message_text(text=cap, parse_mode=enums.ParseMode.HTML, reply_markup=keyboard)
+                menu_sent()
             except Exception as e:
                 logger.warning(f"Failed to edit message for callback: {e}")
                 # Fallback: send new message if edit fails
@@ -7286,6 +7297,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                         )
                     else:
                         app.send_message(user_id, cap, parse_mode=enums.ParseMode.HTML, reply_markup=keyboard, reply_parameters=ReplyParameters(message_id=message.id))
+                    menu_sent()
                 except Exception as fallback_error:
                     logger.error(f"Failed to send fallback message: {fallback_error}")
             # Remove processing message quietly
@@ -7316,6 +7328,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                     )
                 else:
                     app.send_message(user_id, cap, parse_mode=enums.ParseMode.HTML, reply_markup=keyboard, reply_parameters=ReplyParameters(message_id=message.id))
+                menu_sent()
             except Exception as keyboard_error:
                 # If keyboard fails (e.g., BUTTON_TYPE_INVALID), try without keyboard
                 logger.warning(f"Failed to send with keyboard, retrying without: {keyboard_error}")
@@ -7330,6 +7343,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                     )
                 else:
                     app.send_message(user_id, cap, parse_mode=enums.ParseMode.HTML, reply_parameters=ReplyParameters(message_id=message.id))
+        end_stage("telegram_send")
         send_to_logger(message, safe_get_messages(user_id).ALWAYS_ASK_MENU_SENT_LOG_MSG.format(url=url))
     except FloodWait as e:
         wait_time = e.value
