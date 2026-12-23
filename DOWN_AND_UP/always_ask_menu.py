@@ -115,11 +115,11 @@ from DOWN_AND_UP.down_and_up import down_and_up
 from URL_PARSERS.playlist_utils import is_playlist_with_range
 from URL_PARSERS.playlist_utils import range_count, range_indices, playlist_indices_for_range
 from URL_PARSERS.tags import generate_final_tags, extract_url_range_tags
-from URL_PARSERS.youtube import is_youtube_url, download_thumbnail, youtube_to_piped_url
+from URL_PARSERS.youtube import is_youtube_url, youtube_to_piped_url
 from URL_PARSERS.tiktok import is_tiktok_url
 from URL_PARSERS.normalizer import get_clean_playlist_url
 from URL_PARSERS.embedder import transform_to_embed_url, is_instagram_url, is_twitter_url, is_reddit_url
-from URL_PARSERS.thumbnail_downloader import download_thumbnail as download_universal_thumbnail, download_thumbnail_from_info
+from HELPERS.cached_thumbnail import find_cached_thumbnail
 
 # Import function to get user args
 def get_user_args(user_id: int):
@@ -5699,77 +5699,11 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
             thumb_dir = os.path.join("users", str(user_id))
             create_directory(thumb_dir)
         
-        # Only the first video's cover is shown in the menu. The covers of the other
-        # playlist entries used to be fetched here one by one before the menu appeared
-        # (a yt-dlp extraction each for non-YouTube services) and were never used:
-        # every item gets its own cover when it is uploaded.
-        # Скачиваем обложку для первого видео (для отображения в меню)
-        # Безопасная проверка домена через urlparse
-        is_youtube_domain = False
-        try:
-            from urllib.parse import urlparse
-            parsed_url = urlparse(url)
-            url_hostname = (parsed_url.hostname or '').lower()
-            is_youtube_domain = url_hostname in ('youtube.com', 'www.youtube.com', 'youtu.be', 'www.youtu.be') or \
-                               url_hostname.endswith('.youtube.com') or url_hostname.endswith('.youtu.be')
-        except Exception:
-            pass
-        
-        if is_youtube_domain and video_id:
-            thumb_path = os.path.join(thumb_dir, f"yt_thumb_{video_id}.jpg")
-            try:
-                download_thumbnail(video_id, thumb_path, url)
-                logger.info(f"Downloaded thumbnail to download directory: {thumb_path}")
-            except Exception as e:
-                logger.warning(f"Failed to download thumbnail: {e}")
-                thumb_path = None
-        else:
-            # Try to download thumbnail for non-YouTube services
-            # Используем функцию extract_service_info для определения сервиса
-            try:
-                from URL_PARSERS.thumbnail_downloader import extract_service_info
-                service, _ = extract_service_info(url)
-                
-                if service and service != 'unknown':
-                    thumb_path = os.path.join(thumb_dir, f"{service}_thumb_{video_id or 'unknown'}.jpg")
-                    try:
-                        # Передаем app и message для возможности извлечения из Telegram embed
-                        # the cover URL is already in `info` (one HTTP request); the universal
-                        # downloader would extract the page with yt-dlp a second time
-                        if download_thumbnail_from_info(info, thumb_path) or \
-                                download_universal_thumbnail(url, thumb_path, user_id, app=app, message=message):
-                            thumb_path = thumb_path
-                        else:
-                            # Fallback: попробуем скачать обложку из метаданных yt-dlp
-                            thumbnail_url = (info.get('thumbnail') if isinstance(info, dict) else None)
-                            if thumbnail_url:
-                                try:
-                                    # Валидация URL для предотвращения SSRF
-                                    from urllib.parse import urlparse
-                                    import ipaddress
-                                    parsed_thumb = urlparse(thumbnail_url)
-                                    thumb_host = (parsed_thumb.hostname or '').lower()
-                                    if thumb_host in ('localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]') or \
-                                       thumb_host.endswith('.local') or thumb_host.endswith('.internal') or \
-                                       'localhost' in thumb_host:
-                                        try:
-                                            ip = ipaddress.ip_address(thumb_host)
-                                            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or str(ip) == '169.254.169.254':
-                                                logger.warning(f"Blocked SSRF attempt: invalid thumbnail URL {thumbnail_url}")
-                                                raise ValueError("Invalid thumbnail URL")
-                                        except ValueError:
-                                            pass
-                                    response = requests.get(thumbnail_url, timeout=10)
-                                    if response.status_code == 200 and len(response.content) <= 1024 * 1024:
-                                        with open(thumb_path, "wb") as f:
-                                            f.write(response.content)
-                                        thumb_path = thumb_path
-                                except Exception:
-                                    pass
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+        # Covers are optional. Even an HTTP timeout cannot bound a WARP
+        # startup performed by the request hook, so never fetch one here.
+        # A validated exact-item cached JPEG keeps the photo menu; otherwise
+        # send the same quality keyboard as text without waiting for a cover.
+        thumb_path = find_cached_thumbnail(thumb_dir, url, video_id, user_root=os.path.join("users", str(user_id)))
         end_stage("thumbnail")
         start_stage("keyboard_build")
         # At this point, lack of thumbnail must NOT block further UI

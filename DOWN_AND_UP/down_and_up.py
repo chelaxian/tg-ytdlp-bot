@@ -1,4 +1,4 @@
-from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.cookie_file import validated_cookie_options, select_scoped_cookie_options
 # Version: 1.0.1
 # ########################################
 # Download_and_up function
@@ -27,11 +27,11 @@ from DOWN_AND_UP.sender import send_videos, is_user_blocked_flagged, clear_user_
 from DATABASE.firebase_init import write_logs
 from URL_PARSERS.tags import generate_final_tags, save_user_tags
 from services.stats_events import update_download_progress
-from URL_PARSERS.youtube import is_youtube_url, download_thumbnail, extract_youtube_id
+from URL_PARSERS.youtube import is_youtube_url, extract_youtube_id
 from URL_PARSERS.nocookie import is_no_cookie_domain
 from URL_PARSERS.filter_check import is_no_filter_domain
 from URL_PARSERS.filter_utils import create_smart_match_filter, create_legacy_match_filter
-from URL_PARSERS.thumbnail_downloader import download_thumbnail as download_universal_thumbnail, download_thumbnail_from_info
+from HELPERS.cached_thumbnail import find_cached_thumbnail
 from HELPERS.pot_helper import add_pot_to_ytdl_opts, is_age_restriction_error, add_web_creator_to_opts
 from CONFIG.config import Config
 from CONFIG.limits import LimitsConfig
@@ -1838,6 +1838,13 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 pass
 
             ytdl_opts = {**common_opts, **attempt_opts}
+            # The YouTube retry wrapper explicitly selects a validated cookie
+            # file (possibly a live-browser temporary jar). Do not silently
+            # reuse the persisted user jar or stale attempt_opts instead.
+            if is_youtube_url(url):
+                ytdl_opts = select_scoped_cookie_options(
+                    ytdl_opts, no_cookie=is_no_cookie_domain(url)
+                )
             ytdl_opts['windowsfilenames'] = True
             ytdl_opts['trim_file_name'] = min(int(ytdl_opts.get('trim_file_name') or 100), 100)
             
@@ -4413,71 +4420,21 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 send_error_to_user(message, safe_get_messages(user_id).VIDEO_FILE_NOT_FOUND_MSG.format(filename=os.path.basename(after_rename_abs_path)))
                 continue
             
-            # --- YouTube thumbnail logic (priority over ffmpeg) ---
-            youtube_thumb_path = None
+            # An optional service cover must never delay sending a completed
+            # video. Reuse a verified exact-item local cover when available;
+            # otherwise the existing ffmpeg fallback works from the local file.
             thumb_dir = None
             duration = 0
             thumb_source_url = video_page_url or url
-            
-            # Try to download YouTube thumbnail first
-            # urlparse is imported globally at line 43 — avoid local re-import to prevent
-            # "free variable referenced before assignment in enclosing scope" in nested functions
+            thumb_video_id = video_id
             try:
-                parsed_thumb_url = urlparse(thumb_source_url)
-                thumb_hostname = (parsed_thumb_url.hostname or '').lower()
-                is_youtube = thumb_hostname in ('youtube.com', 'www.youtube.com', 'youtu.be', 'www.youtu.be') or \
-                            thumb_hostname.endswith('.youtube.com') or thumb_hostname.endswith('.youtu.be')
+                if not thumb_video_id and is_youtube_url(thumb_source_url):
+                    thumb_video_id = extract_youtube_id(thumb_source_url, user_id)
             except Exception:
-                is_youtube = False
-            
-            if is_youtube:
-                try:
-                    yt_id = video_id or None
-                    if not yt_id:
-                        try:
-                            yt_id = extract_youtube_id(thumb_source_url, user_id)
-                        except Exception:
-                            yt_id = None
-                    if yt_id:
-                        youtube_thumb_path = os.path.join(dir_path, f"yt_thumb_{yt_id}.jpg")
-                        # the Always Ask menu already saved this exact file: reuse it
-                        if not (os.path.isfile(youtube_thumb_path) and os.path.getsize(youtube_thumb_path) > 0):
-                            download_thumbnail(yt_id, youtube_thumb_path, url)
-                        if os.path.exists(youtube_thumb_path):
-                            thumb_dir = youtube_thumb_path
-                            logger.info(f"Downloaded thumbnail to download directory: {youtube_thumb_path}")
-                            logger.info(f"Using YouTube thumbnail: {youtube_thumb_path}")
-                except Exception as e:
-                    logger.warning(f"YouTube thumbnail download failed: {e}")
-            # If not YouTube or YouTube thumb not found: the cover URL yt-dlp already
-            # extracted (one HTTP request), and only then the universal downloader
-            # (a second full extraction of the page)
-            if not thumb_dir:
-                try:
-                    _thumb_uid = video_id or ''
-                    universal_thumb_path = os.path.join(dir_path, f"universal_thumb_{_thumb_uid}.jpg" if _thumb_uid else "universal_thumb.jpg")
-                    if download_thumbnail_from_info(info_dict, universal_thumb_path) or \
-                            download_universal_thumbnail(thumb_source_url, universal_thumb_path, user_id):
-                        if os.path.exists(universal_thumb_path):
-                            thumb_dir = universal_thumb_path
-                            logger.info(f"Using universal thumbnail: {universal_thumb_path}")
-                except Exception as e:
-                    logger.info(f"Universal thumbnail not available: {e}")
+                pass
+            thumb_dir = find_cached_thumbnail(dir_path, thumb_source_url, thumb_video_id,
+                                              user_root=os.path.join("users", str(user_id)))
 
-            if thumb_dir and os.path.exists(thumb_dir):
-                try:
-                    with open(thumb_dir, 'rb') as _tf:
-                        _hdr = _tf.read(3)
-                    if _hdr[:3] != b'\xff\xd8\xff':
-                        logger.warning(f"Thumbnail {thumb_dir} is not JPEG (header: {_hdr[:3].hex()}), resetting for ffmpeg fallback")
-                        try:
-                            os.remove(thumb_dir)
-                        except Exception:
-                            pass
-                        thumb_dir = None
-                except Exception:
-                    pass
-            
             # Get video duration (always needed)
             try:
                 width, height, duration = get_video_info_ffprobe(user_vid_path)

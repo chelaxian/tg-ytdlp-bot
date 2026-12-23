@@ -1,4 +1,4 @@
-from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.cookie_file import validated_cookie_options, select_scoped_cookie_options
 from HELPERS.ask_latency import stage, start_stage, end_stage
 # --- receiving formats and metadata via yt-dlp ---
 import os
@@ -450,6 +450,13 @@ def _get_video_formats_uncached(url, user_id=None, playlist_start_index=1, cooki
         logger.info(f"   url: {url}")
         logger.info(f"   opts keys: {list(opts.keys())}")
 
+        # The retry wrapper may have selected a different credential after
+        # these opts were assembled. Resolve it at the actual extraction
+        # boundary, without mutating options reused by another attempt.
+        if is_youtube_url(url):
+            opts = select_scoped_cookie_options(
+                opts, no_cookie=is_no_cookie_domain(url)
+            )
         with stage("extract_attempt"):
             with yt_dlp.YoutubeDL(validated_cookie_options(opts)) as ydl:
                 info = ydl.extract_info(url, download=False)

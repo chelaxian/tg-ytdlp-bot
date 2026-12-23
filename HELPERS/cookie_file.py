@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import time
+import threading
 
 from HELPERS.atomic_io import atomic_write_bytes
 
@@ -165,6 +166,29 @@ def with_ffmpeg_stall_timeout(options):
     extra['ffmpeg_i'] = ['-rw_timeout', str(FFMPEG_STALL_TIMEOUT_US)]
     result = options.copy()
     result['external_downloader_args'] = extra
+    return result
+
+
+_NO_SCOPED_COOKIE_SELECTION = object()
+
+
+def select_scoped_cookie_options(options, *, no_cookie=False):
+    """Copy yt-dlp opts and honor an explicitly scoped credential selection.
+
+    The existing retry wrapper validates its selected cookie file and sets
+    cookiefile_override on this thread for the duration of the call. None is
+    an explicit no-cookie selection; no override preserves the supplied opts.
+    No-cookie domain policy always wins. Call validated_cookie_options at the
+    yt-dlp boundary as usual, including for the selected file.
+    """
+    result = options.copy()
+    if no_cookie:
+        result["cookiefile"] = None
+        return result
+    selected = getattr(threading.current_thread(), "cookiefile_override",
+                       _NO_SCOPED_COOKIE_SELECTION)
+    if selected is not _NO_SCOPED_COOKIE_SELECTION:
+        result["cookiefile"] = selected
     return result
 
 
