@@ -14,6 +14,7 @@ from HELPERS.limitter import is_user_in_channel
 from HELPERS.logger import send_to_logger, logger, send_to_user, send_to_all, sanitize_error_message
 from HELPERS.filesystem_hlp import create_directory
 from HELPERS.cookie_file import validate_cookie_bytes, validate_cookie_file, ensure_valid_cookie_file, write_cookie_file
+from HELPERS.ask_latency import interactive_http_policy, stage
 from HELPERS.ytdlp_errors import is_local_file_error, is_missing_local_file
 from HELPERS.safe_messeger import fake_message, safe_send_message, safe_edit_message_text
 from pyrogram.errors import FloodWait
@@ -1406,10 +1407,12 @@ def _download_content(url: str, timeout: int = 30, user_id: int | None = None, a
     
     try:
         sess.headers.update({'User-Agent': 'tg-ytdlp-bot/1.0', 'Connection': 'close'})
-        adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4, max_retries=2, pool_block=False)
+        http_timeout, http_retries = interactive_http_policy(timeout, 2)
+        adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4, max_retries=http_retries, pool_block=False)
         sess.mount('http://', adapter)
         sess.mount('https://', adapter)
-        resp = sess.get(url, timeout=timeout, proxies=proxies)
+        with stage('credential_http'):
+            resp = sess.get(url, timeout=http_timeout, proxies=proxies)
         status = resp.status_code
         if status == 200:
             data = resp.content
