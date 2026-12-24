@@ -319,6 +319,24 @@ class Tunnel:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def accepting(self) -> bool:
+        """The proxy port really takes connections, not just a live process.
+
+        A wireproxy process can outlive its listener (seen on DE: hours of
+        "Connection refused" to a tunnel whose process never exited), and every
+        caller would keep handing that dead URL to yt-dlp.
+        """
+        if not self.alive():
+            return False
+        family = socket.AF_INET6 if ":" in self.host else socket.AF_INET
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.settimeout(1)
+                s.connect((self.host, self.port))
+            return True
+        except OSError:
+            return False
+
     def _kill(self) -> None:
         proc, self.proc = self.proc, None
         if proc is not None and proc.poll() is None:
@@ -361,6 +379,12 @@ def _slot_sem() -> threading.BoundedSemaphore:
     return _slots
 
 
+def _usable(tunnel: "Tunnel") -> bool:
+    # Test doubles expose alive() only; the real Tunnel also checks its port.
+    check = getattr(tunnel, "accepting", None)
+    return check() if check is not None else tunnel.alive()
+
+
 class TaskScope:
     def __init__(self, label: str):
         self.label = label
@@ -388,12 +412,12 @@ class TaskScope:
 
     def proxy_url(self) -> Optional[str]:
         with self._lock:
-            if self.tunnel is not None and self.tunnel.alive():
+            if self.tunnel is not None and _usable(self.tunnel):
                 return self.tunnel.url
             if self._fallback_only:
                 return self._fallback()
             attempts_left = 2
-            if self.tunnel is not None:  # died: same port, new session
+            if self.tunnel is not None:  # died (or lost its port): same port, new session
                 # A rotation already attempted a start. Allow one recovery,
                 # rather than restart + two more fresh tunnels on top of it.
                 attempts_left = 0 if self._recovery_after_rotation else 1
@@ -525,7 +549,7 @@ def bind_scope(fn):
 def _shared_proxy_url() -> Optional[str]:
     with _shared_lock:
         tunnel = _shared.get("t")
-        if tunnel is not None and tunnel.alive():
+        if tunnel is not None and _usable(tunnel):
             max_age = float(_cfg("WARP_SHARED_MAX_AGE") or 0)
             if not max_age or time.monotonic() - tunnel.started_at < max_age:
                 return tunnel.url
