@@ -1,0 +1,138 @@
+"""Scoped yt-dlp post-processing diagnostics and conservative output recovery.
+
+Do not print raw FFmpeg stderr or commands: they can contain paths, URLs,
+headers and user data. Only fixed diagnostic labels are emitted.
+"""
+import json
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import PostProcessingError
+
+
+_CAUSES = (
+    ("unsupported_codec", r"could not find tag for codec|codec not currently supported|unsupported codec"),
+    ("invalid_stream", r"invalid data found|invalid (?:nal unit|bitstream|extradata)|could not find codec parameters"),
+    ("missing_stream", r"stream map .*matches no streams|matches no streams|does not contain any stream"),
+    ("muxer_header", r"could not write header|error initializing output stream"),
+    ("missing_file", r"no such file or directory"),
+    ("permission_denied", r"permission denied"),
+    ("disk_full", r"no space left on device|disk quota exceeded"),
+    ("invalid_argument", r"invalid argument"),
+    ("output_open", r"error opening output files?"),
+)
+_STAGES = frozenset({
+    "Merger", "Metadata", "EmbedThumbnail", "VideoRemuxer", "VideoConvertor",
+    "FixupM4a", "FixupM3u8", "FixupTimestamp", "FixupDuration",
+    "ExtractAudio", "EmbedSubtitle", "MoveFiles", "MoveFilesAfterDownload",
+})
+_OPTIONAL = frozenset({"Metadata", "EmbedThumbnail"})
+_MEDIA_EXTS = frozenset({".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts",
+                         ".mpegts", ".flv", ".3gp", ".ogv", ".wmv", ".asf"})
+_INTERMEDIATE = re.compile(r"\.(?:f\d+|temp|part|frag\d+)(?:\.|$)", re.I)
+
+
+def final_media_path(filepath, download_dir, *, allow_audio=False):
+    """Resolve the downloader-attested name, rejecting intermediate and foreign files."""
+    if not filepath:
+        return None
+    try:
+        root = Path(download_dir).resolve(strict=True)
+        path = Path(filepath).resolve(strict=True)
+        exts = _MEDIA_EXTS | ({".m4a", ".mp3", ".opus", ".aac", ".flac", ".wav"} if allow_audio else set())
+        if (not path.is_relative_to(root) or not path.is_file()
+                or path.suffix.lower() not in exts
+                or _INTERMEDIATE.search(path.name) or path.stat().st_size <= 0):
+            return None
+        return str(path)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _cause_labels(message):
+    if not isinstance(message, str):
+        return set()
+    # FFmpeg debug output includes its command line, not a diagnostic.
+    if message.lstrip().startswith("ffmpeg command line:"):
+        return set()
+    return {label for label, pattern in _CAUSES if re.search(pattern, message, re.I)}
+
+
+@dataclass(frozen=True)
+class PostprocessingFailure:
+    stage: str
+    filepath: str | None
+    audio_required: bool
+
+    def recoverable_video(self, download_dir):
+        """Accept only the actual optional-PP input, never a directory scan."""
+        if self.stage not in _OPTIONAL or not self.filepath:
+            return None
+        try:
+            path = final_media_path(self.filepath, download_dir)
+            if not path:
+                return None
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries",
+                 "stream=codec_type:stream_disposition=attached_pic:format=duration",
+                 "-of", "json", str(path)], capture_output=True, text=True,
+                timeout=10, check=False,
+            )
+            if probe.returncode:
+                return None
+            data = json.loads(probe.stdout)
+            streams = data.get("streams", [])
+            video = any(s.get("codec_type") == "video"
+                        and not s.get("disposition", {}).get("attached_pic") for s in streams)
+            audio = any(s.get("codec_type") == "audio" for s in streams)
+            if not video or (self.audio_required and not audio):
+                return None
+            if not float(data.get("format", {}).get("duration", 0)) > 0:
+                return None
+            return str(path)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            return None
+
+
+class DiagnosticYoutubeDL(YoutubeDL):
+    """Per-instance instrumentation; no process-wide monkeypatch or new retry policy."""
+
+    def __init__(self, *args, diagnostic_logger, **kwargs):
+        self._diagnostic_logger = diagnostic_logger
+        self.postprocessing_failure = None
+        self.final_filepath = None
+        self._pp_diagnostics = None
+        super().__init__(*args, **kwargs)
+
+    def write_debug(self, message, only_once=False):
+        if self._pp_diagnostics is not None:
+            self._pp_diagnostics.update(_cause_labels(message))
+        return super().write_debug(message, only_once)
+
+    def run_pp(self, pp, infodict):
+        key = pp.pp_key()
+        stage = key if key in _STAGES else "other"
+        previous = self._pp_diagnostics
+        self._pp_diagnostics = set()
+        try:
+            result = super().run_pp(pp, infodict)
+            if stage in {"MoveFiles", "MoveFilesAfterDownload"}:
+                self.final_filepath = result.get("filepath")
+            return result
+        except PostProcessingError as exc:
+            labels = self._pp_diagnostics | _cause_labels(str(exc))
+            requested = infodict.get("requested_formats") or ()
+            audio_required = (any(f.get("acodec") not in (None, "none") for f in requested)
+                              or infodict.get("acodec") != "none")
+            self.postprocessing_failure = PostprocessingFailure(
+                stage, infodict.get("filepath"), audio_required)
+            self._diagnostic_logger.warning(
+                "[POSTPROCESSING] stage=%s causes=%s",
+                stage, ",".join(sorted(labels)) or "unknown",
+            )
+            raise
+        finally:
+            self._pp_diagnostics = previous

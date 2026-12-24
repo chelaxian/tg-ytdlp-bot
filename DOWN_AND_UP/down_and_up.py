@@ -32,6 +32,7 @@ from URL_PARSERS.nocookie import is_no_cookie_domain
 from URL_PARSERS.filter_check import is_no_filter_domain
 from URL_PARSERS.filter_utils import create_smart_match_filter, create_legacy_match_filter
 from HELPERS.cached_thumbnail import find_cached_thumbnail
+from HELPERS.postprocessing_diagnostics import DiagnosticYoutubeDL, final_media_path
 from HELPERS.pot_helper import add_pot_to_ytdl_opts, is_age_restriction_error, add_web_creator_to_opts
 from CONFIG.config import Config
 from CONFIG.limits import LimitsConfig
@@ -1461,6 +1462,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             nonlocal did_no_pp_retry, did_local_file_retry, did_resume_retry, download_stage
             # Initialize hls_file_found for this download attempt
             hls_file_found = False
+            # Only the most recent downloader instance may attest to its output.
+            postprocessing_download = None
 
             def _video_file_exists_on_disk():
                 """Check if a completed video file (not .part) exists in the download directory."""
@@ -2276,6 +2279,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 # Try with proxy fallback if user proxy is enabled
                 try:
                     def download_operation(opts):
+                        nonlocal postprocessing_download
+                        postprocessing_download = None
                         os.makedirs(user_dir_name, exist_ok=True)
                         messages = safe_get_messages(user_id)
                         
@@ -2325,7 +2330,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                             timeout_thread = threading.Thread(target=timeout_handler, daemon=True)
                             timeout_thread.start()
                         
-                        with yt_dlp.YoutubeDL(validated_cookie_options(opts)) as ydl:
+                        with DiagnosticYoutubeDL(validated_cookie_options(opts), diagnostic_logger=logger) as ydl:
+                            postprocessing_download = ydl
                             if is_hls and opts.get('proxy'):
                                 try:
                                     # Запускаем скачивание в отдельном потоке для возможности прерывания
@@ -2417,6 +2423,16 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         cycle_stop.set()
                     if cycle_thread is not None:
                         cycle_thread.join(timeout=1)
+                # A successful no-PP retry must use its own final output, not
+                # a split stream left by the failed first attempt.
+                if did_no_pp_retry and info_dict and postprocessing_download is not None:
+                    retry_path = final_media_path(postprocessing_download.final_filepath, user_dir_name, allow_audio=True)
+                    if not retry_path:
+                        logger.error("FFmpeg retry completed without an attested final media file")
+                        send_error_to_user(message, _postprocessing_error_text())
+                        error_message_sent = True
+                        return "POSTPROCESSING_ERROR"
+                    info_dict = {**info_dict, '_filename': retry_path, 'filepath': retry_path}
                 try:
                     safe_edit_message_text(user_id, proc_msg_id, safe_get_messages(user_id).VIDEO_DOWNLOAD_COMPLETE_MSG.format(process=current_total_process, bar=full_bar))
                 except Exception as e:
@@ -2532,43 +2548,20 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 
                 # Check for postprocessing errors (including conversion failures for m3u8 streams)
                 if "Postprocessing" in error_message:
-                    # Check for thumbnail-related postprocessor errors (non-critical, don't stop download)
-                    error_lower = error_message.lower()
-                    thumbnail_errors = [
-                        "embedthumbnail",
-                        "embed_thumbnail", 
-                        "writethumbnail",
-                        "write_thumbnail",
-                        "thumbnail",
-                        "cover",
-                        "artwork"
-                    ]
-                    
-                    # If error is related to thumbnail postprocessing, log and continue
-                    if any(thumb_error in error_lower for thumb_error in thumbnail_errors):
-                        logger.warning(f"Thumbnail postprocessor error (non-critical, continuing): {error_message}")
-                        # Check if file was actually downloaded (info_dict exists)
-                        if info_dict:
-                            logger.info("Video file downloaded successfully, continuing despite thumbnail error")
-                            return info_dict
-                        # If no info_dict, check if file exists on disk anyway
-                        # Postprocessors run after download, so file should exist even if info_dict is missing
-                        try:
-                            # Try to find downloaded file in user directory
-                            if os.path.exists(user_dir_name):
-                                files = os.listdir(user_dir_name)
-                                # Look for video files (common extensions)
-                                video_files = [f for f in files if f.endswith(('.mp4', '.mkv', '.webm', '.avi', '.mov', '.flv', '.m4v', '.ts', '.mpegts'))]
-                                if video_files:
-                                    logger.info(f"Found video file(s) despite thumbnail error: {video_files[0]}, continuing")
-                                    # Return None to let the code find the file later
-                                    return None
-                        except Exception as check_e:
-                            logger.debug(f"Error checking for files: {check_e}")
-                        # If we can't verify file exists, log warning but don't stop - let normal error handling proceed
-                        logger.warning("Thumbnail error detected but cannot verify file existence - letting normal error handling proceed")
-                        # Don't return here - let it fall through to normal error handling
-                    
+                    # A completed download is NOT the same as a non-empty file:
+                    # a failed Merger leaves vid_ID.f606.mp4 (video-only) and
+                    # other intermediate files. Only recover an exact final
+                    # input of a failed optional postprocessor, with real streams.
+                    pp_failure = getattr(postprocessing_download, 'postprocessing_failure', None)
+                    recovered_path = pp_failure.recoverable_video(user_dir_name) if pp_failure and info_dict else None
+                    if recovered_path:
+                        logger.warning("Optional postprocessor failed; verified final video and continuing")
+                        return {**info_dict, '_filename': recovered_path, 'filepath': recovered_path}
+                    thumbnail_error = bool(pp_failure and pp_failure.stage == 'EmbedThumbnail') or any(
+                        marker in error_message.lower()
+                        for marker in ('embedthumbnail', 'embed_thumbnail', 'writethumbnail', 'write_thumbnail', 'thumbnail', 'cover', 'artwork')
+                    )
+
                     # Conversion / output-file failures of ffmpeg post-processing
                     # (issue #485). The output template is ID-based
                     # (vid_<id>.<ext>), so these are almost never caused by the
@@ -2577,10 +2570,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     # post-processing under a short ASCII name, then report the
                     # real cause (the old text blamed "invalid characters in the
                     # filename") and stop the cascade.
-                    if "Conversion failed" in error_message or "Error opening output files" in error_message:
-                        if _video_file_exists_on_disk() and info_dict:
-                            logger.info("Video file found despite post-processing error, continuing with the downloaded file")
-                            return info_dict
+                    if ("Conversion failed" in error_message or "Error opening output files" in error_message
+                            or thumbnail_error or (pp_failure and pp_failure.stage == 'Merger')):
                         if not did_no_pp_retry:
                             did_no_pp_retry = True
                             pp_retry_result = _retry_without_ffmpeg_processing("Post-processing error")
@@ -2617,9 +2608,6 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
 
                 # Check for postprocessing errors with Invalid argument
                 if "Postprocessing" in error_message and "Invalid argument" in error_message:
-                    if _video_file_exists_on_disk() and info_dict:
-                        logger.info("Video file found despite invalid argument error, continuing processing")
-                        return info_dict
                     if not did_no_pp_retry:
                         did_no_pp_retry = True
                         pp_retry_result = _retry_without_ffmpeg_processing("Post-processing error (Invalid argument)")
@@ -2632,20 +2620,14 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
 
                 # Check for postprocessing errors with .meta file (non-critical, can be ignored)
                 if "Postprocessing" in error_message and ".meta" in error_message and "No such file or directory" in error_message:
-                    logger.warning(f"Postprocessing .meta file error (non-critical, continuing): {error_message}")
-                    # This is a non-critical error, try to continue by returning info_dict if available
-                    if info_dict:
-                        logger.info("Continuing despite .meta file error")
-                        return info_dict
+                    logger.warning("Postprocessing metadata error without verified final output")
+                    # Unverified output is not safe to deliver; exact optional output was checked above.
                     return "POSTPROCESSING_ERROR"
                 
                 # Check for postprocessing map error (can be ignored)
                 if "Postprocessing" in error_message and "add a trailing '?' to the map" in error_message:
-                    logger.warning(f"Postprocessing map error (non-critical, continuing): {error_message}")
-                    # This is a non-critical error, try to continue by returning info_dict if available
-                    if info_dict:
-                        logger.info("Continuing despite postprocessing map error")
-                        return info_dict
+                    logger.warning("Postprocessing map error without verified final output")
+                    # Unverified output is not safe to deliver; exact optional output was checked above.
                     return "POSTPROCESSING_ERROR"
                 
                 # Check for HTTP Error 416 (Requested range not satisfiable) - retry without range requests
