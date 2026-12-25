@@ -1315,7 +1315,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 raise Exception("Download cancelled by user (/clean)")
             # Timeout must still apply if the progress message was deleted.
             if check_download_timeout(user_id):
-                raise Exception(f"Download timeout exceeded ({safe_get_messages(user_id).DOWNLOAD_TIMEOUT // 3600} hours)")
+                raise Exception(f"Download timeout exceeded ({Config.DOWNLOAD_TIMEOUT // 3600} hours)")
             # Stop UI updates when the message was deleted (issue #322).
             if progress_msg_dead:
                 return

@@ -259,6 +259,17 @@ def _is_route_independent_error(exc) -> bool:
     return should_abort_retries(error_text) and classify_retryability(error_text) != RATE_LIMITED
 
 
+def _is_repeat_pointless(exc) -> bool:
+    """True when running the same download again can only waste time.
+
+    The user cancelled it, it used up the download time limit, or its files
+    were removed while it ran (the server quota cleanup).
+    """
+    from HELPERS.ytdlp_errors import is_user_cancelled
+    return (isinstance(exc, FileNotFoundError) or is_user_cancelled(exc)
+            or 'download timeout exceeded' in str(exc).lower())
+
+
 def has_alternative_proxy_route(url: str, user_id: int = None) -> bool:
     """True when try_with_proxy_fallback() would try a route different from
     the initial request built by add_proxy_to_ytdl_opts().
@@ -321,11 +332,18 @@ def try_with_proxy_fallback(ytdl_opts: dict, url: str, user_id: int = None, oper
     try:
         from COMMANDS.proxy_cmd import is_proxy_enabled
         proxy_enabled = is_proxy_enabled(user_id)
-        if not proxy_enabled:
-            # User proxy is disabled, try without proxy fallback
-            return operation_func(ytdl_opts, *args, **kwargs)
     except Exception as e:
         logger.warning(f"Error checking proxy for user {user_id}: {e}")
+        return operation_func(ytdl_opts, *args, **kwargs)
+    if not proxy_enabled:
+        # User proxy is disabled, try without proxy fallback
+        try:
+            return operation_func(ytdl_opts, *args, **kwargs)
+        except Exception as e:
+            if _is_repeat_pointless(e):
+                raise
+            # A fresh extraction often fixes a 403 on the media URL.
+            logger.warning(f"Operation failed for user {user_id}, repeating once: {e}")
         return operation_func(ytdl_opts, *args, **kwargs)
     
     # Check if user has selected a country from proxy file
