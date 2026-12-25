@@ -34,7 +34,7 @@ def check(name, cond):
 script = []
 
 
-def fake_start_once(self):
+def fake_start_once(self, timeout=None):
     self.egress = script.pop(0)
     self.started_at = w.time.monotonic()
     self.proc = object()  # truthy, "alive" is patched below
@@ -45,6 +45,7 @@ w.Tunnel._start_once = fake_start_once
 w.Tunnel._kill = lambda self: setattr(self, "proc", None)
 w.Tunnel.stop = lambda self: setattr(self, "proc", None)
 w.Tunnel.alive = lambda self: self.proc is not None
+w.Tunnel.accepting = w.Tunnel.alive  # no real port behind the fake tunnel
 w._cfg = lambda name: {"WARP_PER_TASK": True, "WARP_REROLL_ATTEMPTS": 3, "WARP_RECENT_EGRESS": 256,
                        "WARP_SHARED_MAX_AGE": 120, "WARP_PROXY_HOST": "127.0.0.1"}.get(name, w._DEFAULTS.get(name))
 

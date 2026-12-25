@@ -208,6 +208,18 @@ def _next_profile() -> Dict[str, Dict[str, str]]:
 
 
 # --------------------------------------------------------------------- tunnel
+# A WireGuard session either answers within about half a second or, as a rule,
+# never does (DE: 4 of 2394 good sessions needed more than 3 s, while about a
+# third of all sessions never came up). A silent session is therefore replaced
+# early instead of burning the whole WARP_STARTUP_TIMEOUT on it.
+_SESSION_SECONDS = 3.0
+_SESSION_REPLACEMENTS = 2
+
+
+class TunnelNotReady(RuntimeError):
+    """wireproxy runs, but its WireGuard session passes no traffic."""
+
+
 class Tunnel:
     """One wireproxy process = one WireGuard session = one egress IP."""
 
@@ -251,20 +263,39 @@ class Tunnel:
             f.write("\n".join(lines))
 
     def start(self) -> "Tunnel":
-        """Start a tunnel whose egress was not seen among the latest ones."""
+        """Start a tunnel whose egress was not seen among the latest ones.
+
+        WARP_STARTUP_TIMEOUT is the budget of the whole call. A fresh egress is
+        only a preference: once a session was lost, the next working one is kept.
+        """
         rerolls = max(0, int(_cfg("WARP_REROLL_ATTEMPTS")))
+        budget = float(_cfg("WARP_STARTUP_TIMEOUT"))
+        deadline = time.monotonic() + budget
+        # Giving up a working session needs time for a lost one plus a recovery.
+        reserve = min(2 * _SESSION_SECONDS, 0.6 * budget)
+        rolled = lost = 0
         try:
-            for attempt in range(rerolls + 1):
-                self._start_once()
-                if _egress_is_fresh(self.egress) or attempt == rerolls:
-                    if not _egress_is_fresh(self.egress):
+            while True:
+                left = max(0.0, deadline - time.monotonic())
+                try:
+                    # The last replacement gets all the time that is left.
+                    self._start_once(left if lost >= _SESSION_REPLACEMENTS else min(_SESSION_SECONDS, left))
+                except TunnelNotReady as e:
+                    lost += 1
+                    if lost > _SESSION_REPLACEMENTS or time.monotonic() >= deadline:
+                        raise
+                    logger.info(f"[WARP] {self.label}: {e}; replacing the session")
+                    continue
+                fresh = _egress_is_fresh(self.egress)
+                if fresh or lost or rolled >= rerolls or deadline - time.monotonic() < reserve:
+                    if not fresh:
                         logger.warning(f"[WARP] {self.label}: egress {self.egress} repeats a recent one "
-                                       f"after {rerolls} re-rolls")
+                                       f"after {rolled} re-rolls")
                     _remember_egress(self.egress)
                     return self
+                rolled += 1
                 logger.info(f"[WARP] {self.label}: egress {self.egress} was used recently, re-rolling")
                 self._kill()
-            return self
         except Exception:
             # A failed startup never enters _active, so nobody else will
             # dispose of its process and key file. Clean up here.
@@ -274,11 +305,13 @@ class Tunnel:
                 logger.warning("[WARP] failed-start cleanup did not complete")
             raise
 
-    def _start_once(self) -> "Tunnel":
+    def _start_once(self, timeout: Optional[float] = None) -> "Tunnel":
+        timeout = float(_cfg("WARP_STARTUP_TIMEOUT")) if timeout is None else timeout
+        self.egress = None
         self._write_conf()
         t0 = time.monotonic()
         self.proc = _spawn([str(_cfg("WARP_WIREPROXY_BIN")), "-c", self._conf, "-s"], self._log)
-        deadline = t0 + float(_cfg("WARP_STARTUP_TIMEOUT"))
+        deadline = t0 + timeout
         last_err = None
         while (remaining := deadline - time.monotonic()) > 0:
             if self.proc.poll() is not None:
@@ -294,7 +327,7 @@ class Tunnel:
                 last_err = e
                 time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
         self._kill()
-        raise RuntimeError(f"WARP tunnel not ready in {_cfg('WARP_STARTUP_TIMEOUT')}s: {last_err}")
+        raise TunnelNotReady(f"WARP tunnel not ready in {timeout:.0f}s: {last_err}")
 
     def _probe(self, timeout: float = 3.0) -> Optional[str]:
         probe = _cfg("WARP_PROBE_URL")
