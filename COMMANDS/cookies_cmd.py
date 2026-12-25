@@ -19,6 +19,7 @@ from HELPERS.ytdlp_errors import is_local_file_error, is_missing_local_file
 from HELPERS.safe_messeger import fake_message, safe_send_message, safe_edit_message_text
 from pyrogram.errors import FloodWait
 import os
+import re
 import contextlib
 from functools import lru_cache
 import json
@@ -1645,6 +1646,27 @@ def test_youtube_cookies_on_url(cookie_file_path: str, url: str, user_id: int | 
         logger.warning(LoggerMsg.COOKIES_YOUTUBE_TEST_FAILED_USER_URL_LOG_MSG.format(cookie_file_path=cookie_file_path, e=e))
         return False
 
+_PLACEHOLDER_HEAD_WORDS = frozenset(
+    ('youtube', 'video', 'vid', 'vdeo', 'v\u00eddeo', 'v\u00eddeos', 'yt',
+     'de', 'da', 'di', 'du', 'von', 'op', 'z', 'za', 'na', 'the')
+)
+
+
+def _is_placeholder_video_title(title, video_id=None) -> bool:
+    """yt-dlp's generic entry when YouTube returns no real metadata (deleted or removed
+    test video, bot-check): the title is literally '<youtube video> #<id>' in the request
+    locale and nothing else is extracted.  That proves nothing about the cookie file, so
+    the test must not pass on it."""
+    if not title or not video_id:
+        return False
+    t = str(title).strip()
+    if video_id not in t:
+        return False
+    head = re.sub(r'[^\w\s]', ' ', t.split(video_id, 1)[0]).lower()
+    words = head.split()
+    return bool(words) and len(words) <= 4 and all(w in _PLACEHOLDER_HEAD_WORDS for w in words)
+
+
 def test_youtube_cookies(cookie_file_path: str, user_id: int | None = None) -> bool:
     """
     Тщательно проверяет работоспособность YouTube куки.
@@ -1727,6 +1749,14 @@ def test_youtube_cookies(cookie_file_path: str, user_id: int | None = None) -> b
             # Don't fail immediately - check if we have enough info to consider cookies valid
             # For Shorts/live streams, duration may be missing, so check only title
             if not info.get('title'):
+                return False
+            # A placeholder title ('youtube video #<id>') means yt-dlp got no real metadata at
+            # all (test video unavailable / bot-check): that is not a working-cookie proof
+            if _is_placeholder_video_title(info.get('title', ''), info.get('id')):
+                logger.warning(
+                    f"Cookie test: only a placeholder title {info.get('title')!r} and no formats for "
+                    f"{cookie_file_path} - no real metadata extracted, treating as failed"
+                )
                 return False
             # If we have basic info but no formats, it might be a format extraction issue, not cookie issue
             # Log warning but don't fail - cookies might still be valid
