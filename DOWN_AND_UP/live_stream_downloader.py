@@ -1,5 +1,6 @@
 from HELPERS.cookie_file import validated_cookie_options
 from HELPERS.ytdlp_errors import should_abort_retries
+from HELPERS.postprocessing_diagnostics import resolve_live_chunk
 # Live Stream Downloader
 # Downloads live streams in chunks by size and sends them immediately
 
@@ -248,6 +249,13 @@ def download_live_stream_chunked(
         from HELPERS.pot_helper import add_pot_to_ytdl_opts
         base_opts = add_pot_to_ytdl_opts(base_opts, url)
         
+        # Require audio when the selected yt-dlp metadata specifies it. Silent
+        # streams remain valid when there is no selected audio track.
+        audio_required = (
+            info_dict.get('acodec') not in (None, 'none')
+            or any(fmt.get('acodec') not in (None, 'none')
+                   for fmt in info_dict.get('requested_formats') or ())
+        )
         # Download chunks sequentially by size
         successful_chunks = 0
         start_time = time.time()
@@ -319,7 +327,7 @@ def download_live_stream_chunked(
             # Prepare output filename for this chunk
             chunk_filename = f"{date_str}_{safe_channel}_{safe_title}_{chunk_idx:03d}.ts"
             chunk_file = os.path.join(user_dir_name, chunk_filename)
-            chunk_opts['outtmpl'] = chunk_file.replace('.ts', '.%(ext)s')
+            chunk_opts['outtmpl'] = os.path.splitext(chunk_file)[0] + '.%(ext)s'
             
             # Prepare downloader args for ffmpeg to limit size per chunk
             # Use -fs (file size limit) in output args to limit file size
@@ -354,39 +362,15 @@ def download_live_stream_chunked(
                     break
                 
                 with yt_dlp.YoutubeDL(validated_cookie_options(chunk_opts)) as ydl:
-                    ydl.download([url])
+                    result = ydl.download([url])
+                if result != 0:
+                    raise yt_dlp.utils.DownloadError("Live stream download returned a nonzero status")
+                output = resolve_live_chunk(chunk_file, user_dir_name, audio_required=audio_required)
+                if output is None:
+                    raise yt_dlp.utils.DownloadError("Live stream download produced no verified final video")
+                chunk_file, duration = output
                 consecutive_chunk_failures = 0
-                
-                # Check if file was created (might have different extension)
-                if not os.path.exists(chunk_file):
-                    # Try to find file with any extension
-                    import glob
-                    chunk_pattern = os.path.join(
-                        user_dir_name,
-                        f"{date_str}_{safe_channel}_{safe_title}_{chunk_idx:03d}.*"
-                    )
-                    chunk_files = glob.glob(chunk_pattern)
-                    if chunk_files:
-                        chunk_file = chunk_files[0]
-                    else:
-                        logger.warning(f"Could not find chunk file for index {chunk_idx}")
-                        continue
-                
-                if not os.path.exists(chunk_file):
-                    logger.warning(f"Chunk file not found: {chunk_file}")
-                    continue
-                
-                # Get video info for the chunk
-                try:
-                    _, _, duration = get_video_info_ffprobe(chunk_file)
-                    if duration:
-                        duration = float(duration)
-                    else:
-                        duration = 0
-                except Exception as e:
-                    logger.error(f"Error getting video info: {e}")
-                    duration = 0
-                
+
                 # Verify timing continuity: check that this chunk doesn't start from the beginning
                 # For chunks after the first, we expect them to continue from where previous ended
                 if chunk_idx > 1 and duration > 0:
@@ -836,45 +820,18 @@ def download_live_stream_chunked(
                     # Retry the download for this chunk
                     try:
                         with yt_dlp.YoutubeDL(validated_cookie_options(chunk_opts)) as ydl:
-                            ydl.download([url])
+                            result = ydl.download([url])
+                        if result != 0:
+                            logger.warning("Live stream retry returned a nonzero status")
+                            break
+                        output = resolve_live_chunk(chunk_file, user_dir_name, audio_required=audio_required)
+                        if output is None:
+                            logger.warning("Live stream retry produced no verified final video")
+                            break
+                        chunk_file, duration = output
                         consecutive_chunk_failures = 0
-                        # Continue with the rest of the chunk processing (checking file, sending, etc.)
-                        # We'll need to duplicate the logic here or extract it to a function
-                        # For now, let's continue normally and let the retry succeed
                         logger.info(f"Chunk {chunk_idx} retry with --no-live-from-start successful")
-                        # Re-check file existence and continue processing
-                        if os.path.exists(chunk_file):
-                            # Continue with chunk processing below
-                            pass
-                        else:
-                            # Try to find file with any extension
-                            import glob
-                            chunk_pattern = os.path.join(
-                                user_dir_name,
-                                f"{date_str}_{safe_channel}_{safe_title}_{chunk_idx:03d}.*"
-                            )
-                            chunk_files = glob.glob(chunk_pattern)
-                            if chunk_files:
-                                chunk_file = chunk_files[0]
-                            else:
-                                logger.warning(f"Could not find chunk file for index {chunk_idx} after retry")
-                                continue
-                        
-                        if not os.path.exists(chunk_file):
-                            logger.warning(f"Chunk file not found after retry: {chunk_file}")
-                            continue
-                        
-                        # Get video info for the chunk
-                        try:
-                            _, _, duration = get_video_info_ffprobe(chunk_file)
-                            if duration:
-                                duration = float(duration)
-                            else:
-                                duration = 0
-                        except Exception as e2:
-                            logger.error(f"Error getting video info: {e2}")
-                            duration = 0
-                        
+
                         # Update accumulated duration
                         if duration > 0:
                             accumulated_duration += duration
@@ -1001,9 +958,11 @@ def download_live_stream_chunked(
         # Final progress update
         try:
             from HELPERS.safe_messeger import safe_edit_message_text
+            status_text = (messages.LIVE_STREAM_DOWNLOAD_COMPLETE_MSG if successful_chunks
+                           else messages.LIVE_STREAM_DOWNLOAD_STOPPED_MSG)
             final_text = (
                 f"{current_total_process}\n"
-                f"{messages.LIVE_STREAM_DOWNLOAD_COMPLETE_MSG}\n"
+                f"{status_text}\n"
                 f"{messages.LIVE_STREAM_CHUNKS_DOWNLOADED_MSG.format(chunks=successful_chunks)}\n"
                 f"{messages.LIVE_STREAM_TOTAL_DURATION_MSG.format(duration=int(accumulated_duration))}"
             )

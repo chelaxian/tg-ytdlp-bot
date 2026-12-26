@@ -4,6 +4,7 @@ Do not print raw FFmpeg stderr or commands: they can contain paths, URLs,
 headers and user data. Only fixed diagnostic labels are emitted.
 """
 import json
+import math
 import re
 import subprocess
 from dataclasses import dataclass
@@ -52,6 +53,58 @@ def final_media_path(filepath, download_dir, *, allow_audio=False):
         return None
 
 
+def verified_video_duration(path, *, audio_required=False):
+    """Return a positive finite duration only for a probeable final video."""
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type:stream_disposition=attached_pic:format=duration",
+             "-of", "json", str(path)], capture_output=True, text=True,
+            timeout=10, check=False,
+        )
+        if probe.returncode:
+            return None
+        data = json.loads(probe.stdout)
+        streams = data.get("streams", [])
+        video = any(s.get("codec_type") == "video"
+                    and not s.get("disposition", {}).get("attached_pic") for s in streams)
+        audio = any(s.get("codec_type") == "audio" for s in streams)
+        duration = float(data.get("format", {}).get("duration", 0))
+        if video and (audio or not audio_required) and math.isfinite(duration) and duration > 0:
+            return duration
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def resolve_live_chunk(expected_path, download_dir, *, audio_required=False):
+    """Require an exact chunk stem and one verified final media file.
+
+    yt-dlp may leave .part/.ytdl and split format files alongside the merged
+    output; it may also change .ts to .mp4/.mkv. Never use glob()[0].
+    """
+    try:
+        root = Path(download_dir).resolve(strict=True)
+        expected = Path(expected_path)
+        if expected.parent.resolve(strict=True) != root:
+            return None
+        candidates = []
+        for file in root.iterdir():
+            if file.stem != expected.stem or file.suffix.lower() not in _MEDIA_EXTS:
+                continue
+            path = final_media_path(file, root)
+            if not path or Path(path).parent != root or Path(path).stem != expected.stem:
+                continue
+            duration = verified_video_duration(path, audio_required=audio_required)
+            if duration is not None:
+                candidates.append((path, duration))
+        # Do not guess which container is current if more than one verified
+        # output exists for this chunk.
+        return candidates[0] if len(candidates) == 1 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _cause_labels(message):
     if not isinstance(message, str):
         return set()
@@ -71,30 +124,10 @@ class PostprocessingFailure:
         """Accept only the actual optional-PP input, never a directory scan."""
         if self.stage not in _OPTIONAL or not self.filepath:
             return None
-        try:
-            path = final_media_path(self.filepath, download_dir)
-            if not path:
-                return None
-            probe = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries",
-                 "stream=codec_type:stream_disposition=attached_pic:format=duration",
-                 "-of", "json", str(path)], capture_output=True, text=True,
-                timeout=10, check=False,
-            )
-            if probe.returncode:
-                return None
-            data = json.loads(probe.stdout)
-            streams = data.get("streams", [])
-            video = any(s.get("codec_type") == "video"
-                        and not s.get("disposition", {}).get("attached_pic") for s in streams)
-            audio = any(s.get("codec_type") == "audio" for s in streams)
-            if not video or (self.audio_required and not audio):
-                return None
-            if not float(data.get("format", {}).get("duration", 0)) > 0:
-                return None
-            return str(path)
-        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-            return None
+        path = final_media_path(self.filepath, download_dir)
+        if path and verified_video_duration(path, audio_required=self.audio_required) is not None:
+            return path
+        return None
 
 
 class DiagnosticYoutubeDL(YoutubeDL):
