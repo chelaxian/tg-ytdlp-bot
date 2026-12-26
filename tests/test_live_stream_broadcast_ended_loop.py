@@ -74,6 +74,8 @@ class BroadcastEndedLoopTests(unittest.TestCase):
             # max_chunk_size = min(user split size, telegram limit)
             mock.patch.object(self.mod, 'get_user_split_size', lambda uid: CHUNK_BYTES),
             mock.patch.object(self.mod, 'send_videos', self._send),
+            # Synthetic fixture bytes stand in for a previously verified video.
+            mock.patch('HELPERS.postprocessing_diagnostics.verified_video_duration', return_value=1.0),
             mock.patch.object(self.mod.time, 'sleep', self.sleeps.append),
             # production limit (CONFIG/limits.py); None is covered separately
             mock.patch.object(self.mod, 'LimitsConfig', types.SimpleNamespace(
