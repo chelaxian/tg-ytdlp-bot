@@ -22,10 +22,18 @@ TRANSIENT = 'TRANSIENT'
 # The user aborted the request (/clean or the emoji equivalent): every
 # format/proxy/cookie attempt must stop at once, not be retried.
 USER_CANCELLED = 'USER_CANCELLED'
+# The bot itself stopped the download (time or size limit, progress hooks in
+# down_and_up.py / down_and_audio.py): another attempt hits the same limit.
+DOWNLOAD_LIMIT = 'DOWNLOAD_LIMIT'
 
 USER_CANCELLED_INDICATORS = (
     'cancelled by user',
     'canceled by user',
+)
+
+DOWNLOAD_LIMIT_INDICATORS = (
+    'download timeout exceeded',
+    'download aborted: file size exceeded',
 )
 
 RATE_LIMIT_INDICATORS = (
@@ -137,6 +145,11 @@ def is_user_cancelled(error_text):
     return any(k in low for k in USER_CANCELLED_INDICATORS)
 
 
+def is_download_limit(error_text):
+    low = _lower(error_text)
+    return any(k in low for k in DOWNLOAD_LIMIT_INDICATORS)
+
+
 def is_rate_limited(error_text):
     low = _lower(error_text)
     return any(k in low for k in RATE_LIMIT_INDICATORS)
@@ -237,6 +250,8 @@ def classify_retryability(error_text):
         return None
     if is_user_cancelled(error_text):
         return USER_CANCELLED
+    if is_download_limit(error_text):
+        return DOWNLOAD_LIMIT
     if is_rate_limited(error_text):
         return RATE_LIMITED
     if is_permanent_unavailable(error_text):
@@ -262,5 +277,5 @@ def should_abort_retries(error_text):
     """
     return classify_retryability(error_text) in (
         RATE_LIMITED, PERMANENT, AUTH_REQUIRED, CLIENT_HTTP_ERROR, LOCAL_FILE_ERROR,
-        USER_CANCELLED,
+        USER_CANCELLED, DOWNLOAD_LIMIT,
     )

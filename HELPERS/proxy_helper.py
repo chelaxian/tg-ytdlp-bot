@@ -262,12 +262,11 @@ def _is_route_independent_error(exc) -> bool:
 def _is_repeat_pointless(exc) -> bool:
     """True when running the same download again can only waste time.
 
-    The user cancelled it, it used up the download time limit, or its files
-    were removed while it ran (the server quota cleanup).
+    The user cancelled it, it hit the download time or size limit, or its
+    files were removed while it ran (the server quota cleanup).
     """
-    from HELPERS.ytdlp_errors import is_user_cancelled
-    return (isinstance(exc, FileNotFoundError) or is_user_cancelled(exc)
-            or 'download timeout exceeded' in str(exc).lower())
+    from HELPERS.ytdlp_errors import is_download_limit, is_user_cancelled
+    return isinstance(exc, FileNotFoundError) or is_user_cancelled(exc) or is_download_limit(exc)
 
 
 def has_alternative_proxy_route(url: str, user_id: int = None) -> bool:
