@@ -18,7 +18,7 @@ from HELPERS.app_instance import get_app
 from HELPERS.logger import logger, send_to_logger, send_to_user, send_to_all, send_error_to_user, get_log_channel, log_error_to_channel, sanitize_error_message
 from CONFIG.logger_msg import LoggerMsg
 from CONFIG.messages import Messages, safe_get_messages
-from HELPERS.limitter import TimeFormatter, humanbytes, check_user, check_file_size_limit, check_subs_limits, get_file_size_limit_bytes
+from HELPERS.limitter import TimeFormatter, humanbytes, check_user, check_file_size_limit, check_subs_limits, get_file_size_limit_bytes, should_apply_limits_to_admin
 from HELPERS.download_status import acquire_download_slot, set_active_download, clear_download_start_time, check_download_timeout, start_hourglass_animation, start_cycle_progress, playlist_errors_lock, playlist_errors, register_download_cancel_event, unregister_download_cancel_event
 from HELPERS.safe_messeger import safe_delete_messages, safe_edit_message_text, safe_forward_messages
 from HELPERS.filesystem_hlp import create_protection_file, sanitize_filename, sanitize_filename_strict, cleanup_user_temp_files, cleanup_subtitle_files, create_directory, check_disk_space
@@ -1316,6 +1316,23 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             # Timeout must still apply if the progress message was deleted.
             if check_download_timeout(user_id):
                 raise Exception(f"Download timeout exceeded ({Config.DOWNLOAD_TIMEOUT // 3600} hours)")
+            # Runtime size guard (log audit 2026-12-27): the pre-download size check
+            # allows the download when the size cannot be estimated, so a single
+            # video far above the per-user limit (16 GiB under an 8 GB limit) could
+            # fill the disk and break other users' downloads. Abort as soon as the
+            # bytes on disk exceed the limit.
+            if (max_size_bytes and max_size_bytes > 0 and should_apply_limits_to_admin(user_id=user_id)
+                    and d.get("downloaded_bytes") and d["downloaded_bytes"] > max_size_bytes):
+                limit_gb = round(max_size_bytes / BYTES_IN_GIB)
+                logger.warning(f"SIZE GUARD user_id={user_id} aborted: downloaded {d['downloaded_bytes'] / BYTES_IN_GIB:.2f} GiB > limit {limit_gb} GB")
+                msgs = safe_get_messages(message.chat.id)
+                try:
+                    safe_edit_message_text(
+                        message.chat.id, proc_msg_id,
+                        msgs.ERROR_FILE_SIZE_LIMIT_MSG.format(limit=limit_gb))
+                except Exception:
+                    pass
+                raise Exception(f"Download aborted: file size exceeded the {limit_gb} GB limit")
             # Stop UI updates when the message was deleted (issue #322).
             if progress_msg_dead:
                 return
