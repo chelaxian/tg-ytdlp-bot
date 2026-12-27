@@ -57,7 +57,7 @@ from URL_PARSERS.tags import extract_url_range_tags
 from HELPERS.fallback_helper import should_fallback_to_gallery_dl
 from HELPERS.upload_guard import timed_upload, UploadAlreadyInProgressError
 from HELPERS import daily_quota
-from HELPERS.ytdlp_errors import should_abort_retries, is_format_unavailable, is_missing_local_file, classify_retryability, is_user_cancelled
+from HELPERS.ytdlp_errors import should_abort_retries, is_format_unavailable, is_missing_local_file, classify_retryability, is_user_cancelled, is_download_limit
 
 # Get app instance for decorators
 app = get_app()
@@ -3185,6 +3185,10 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     error_message = ""
                     error_message_sent = True
                     return None
+                # Not None: a cookie rotation that called us would go on to the next source.
+                if is_download_limit(error_message):
+                    logger.warning(f"Download of {url} stopped by a bot limit, no further attempts: {error_message}")
+                    return "TERMINAL_ERROR"
                 logger.error(f"Attempt with format {ytdl_opts.get('format', 'default')} failed: {e}", exc_info=True)
                 logger.debug(f"Error message for geo-check: {error_message[:500]}")
                 
