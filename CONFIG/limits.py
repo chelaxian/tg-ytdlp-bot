@@ -6,6 +6,8 @@ class LimitsConfig(object):
     TURN_OFF_LIMITS_FOR_ADMINS = True
     #######################################################
     MAX_FILE_SIZE_GB = 8  # GiB
+    # Total size of all files of one user's parallel downloads (groups: x GROUP_MULTIPLIER); 0 = no limit
+    MAX_USER_DISK_GB = 16  # GiB
     # Download timeout in seconds (2 hours = 7200 seconds)
     DOWNLOAD_TIMEOUT = 7200 # in seconds
     # Maximum concurrent single-URL downloads per user (playlists/multi-URL: always 1)

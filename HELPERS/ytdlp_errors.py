@@ -34,6 +34,7 @@ USER_CANCELLED_INDICATORS = (
 DOWNLOAD_LIMIT_INDICATORS = (
     'download timeout exceeded',
     'download aborted: file size exceeded',
+    'download aborted: your downloads take more than',  # HELPERS/user_disk_limit.py
 )
 
 RATE_LIMIT_INDICATORS = (
