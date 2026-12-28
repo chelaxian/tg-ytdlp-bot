@@ -10,6 +10,10 @@ class LimitsConfig(object):
     MAX_USER_DISK_GB = 16  # GiB
     # Download timeout in seconds (2 hours = 7200 seconds)
     DOWNLOAD_TIMEOUT = 7200 # in seconds
+    # No raw media progress (or metadata completion) for ten minutes.
+    # Independent watchdog at cooperative yt-dlp checkpoints; 0 disables idle protection.
+    # Applies to regular video attempts, including admins (overall duration still admin-exempt).
+    DOWNLOAD_NO_PROGRESS_TIMEOUT = 600
     # Maximum concurrent single-URL downloads per user (playlists/multi-URL: always 1)
     MAX_CONCURRENT_DOWNLOADS = 3
     MAX_SUB_QUALITY = 720 # 720p

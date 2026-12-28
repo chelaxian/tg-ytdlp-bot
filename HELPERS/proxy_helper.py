@@ -248,6 +248,9 @@ def add_proxy_to_ytdl_opts(ytdl_opts: dict, url: str, user_id: int = None) -> di
     
     return ytdl_opts
 
+from HELPERS.download_watchdog import DownloadWatchdogExpired
+
+
 def _is_route_independent_error(exc) -> bool:
     """True when an error looks the same through every proxy / direct route.
 
@@ -449,6 +452,8 @@ def try_with_proxy_fallback(ytdl_opts: dict, url: str, user_id: int = None, oper
                     if is_youtube_url(url):
                         current_opts = add_pot_to_ytdl_opts(current_opts, url)
                     return operation_func(current_opts, *args, **kwargs)
+                except DownloadWatchdogExpired:
+                    raise
                 except Exception as e:
                     logger.error(f"Failed without proxy for {url}: {e}")
                     return None
@@ -460,6 +465,8 @@ def try_with_proxy_fallback(ytdl_opts: dict, url: str, user_id: int = None, oper
             # No country selected (AUTO mode) - do NOT try all proxies; let caller handle geo error and use retry_download_with_proxy (matching countries only)
             logger.info(f"User {user_id} in AUTO mode (no country) - not iterating over all proxies; geo retry will use only countries from YouTube error")
             return None
+    except DownloadWatchdogExpired:
+        raise
     except Exception as e:
         logger.warning(f"Error checking user selected country: {e}")
     
@@ -585,6 +592,8 @@ def try_auto_proxy_fallback(ytdl_opts: dict, url: str, user_id: int = None, oper
             if result is not None:
                 logger.info(f"[AUTO_PROXY_CACHE] Cached proxy succeeded for {url}")
                 return result
+        except DownloadWatchdogExpired:
+            raise
         except Exception as e:
             logger.warning(f"[AUTO_PROXY_CACHE] Cached proxy failed for {url}: {type(e).__name__} - invalidating cache")
             _auto_proxy_cache.pop(_auto_proxy_cache_key(user_id, url), None)

@@ -16,6 +16,10 @@ from yt_dlp.utils import PostProcessingError
 
 _CAUSES = (
     ("unsupported_codec", r"could not find tag for codec|codec not currently supported|unsupported codec"),
+    ("truncated_container", r"moov atom not found|end of file|partial file"),
+    ("io_error", r"input/output error|i/o error"),
+    ("decoder_error", r"error while decoding|error submitting packet to decoder"),
+    ("encoder_error", r"error while opening encoder|error submitting a frame to the encoder|unknown encoder"),
     ("invalid_stream", r"invalid data found|invalid (?:nal unit|bitstream|extradata)|could not find codec parameters"),
     ("missing_stream", r"stream map .*matches no streams|matches no streams|does not contain any stream"),
     ("muxer_header", r"could not write header|error initializing output stream"),
@@ -114,6 +118,24 @@ def _cause_labels(message):
     return {label for label, pattern in _CAUSES if re.search(pattern, message, re.I)}
 
 
+def split_failure_fields(exc):
+    """Bound stderr inspection and return only fixed diagnostic labels."""
+    stderr = getattr(exc, "stderr", None)
+    sample = (stderr[:4096] + stderr[-12288:]) if isinstance(stderr, (str, bytes)) else ""
+    if isinstance(sample, bytes):
+        sample = sample.decode("utf-8", errors="replace")
+    causes = ",".join(sorted(_cause_labels(sample))) or "unknown"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        reason, code = "timeout", "n/a"
+    elif isinstance(exc, subprocess.CalledProcessError):
+        reason, code = "exit", exc.returncode
+    elif isinstance(exc, OSError):
+        reason, code = "os_error", exc.errno if isinstance(exc.errno, int) else "n/a"
+    else:
+        reason, code = "subprocess_error", "n/a"
+    return f"reason={reason} exit_code={code} stderr_present={bool(stderr)} causes={causes}"
+
+
 @dataclass(frozen=True)
 class PostprocessingFailure:
     stage: str
@@ -133,12 +155,18 @@ class PostprocessingFailure:
 class DiagnosticYoutubeDL(YoutubeDL):
     """Per-instance instrumentation; no process-wide monkeypatch or new retry policy."""
 
-    def __init__(self, *args, diagnostic_logger, **kwargs):
+    def __init__(self, *args, diagnostic_logger, watchdog=None, **kwargs):
         self._diagnostic_logger = diagnostic_logger
+        self._download_watchdog = watchdog
         self.postprocessing_failure = None
         self.final_filepath = None
         self._pp_diagnostics = None
         super().__init__(*args, **kwargs)
+
+    def urlopen(self, req):
+        if self._download_watchdog is not None:
+            return self._download_watchdog.guarded_open(super().urlopen, req)
+        return super().urlopen(req)
 
     def write_debug(self, message, only_once=False):
         if self._pp_diagnostics is not None:
@@ -146,6 +174,14 @@ class DiagnosticYoutubeDL(YoutubeDL):
         return super().write_debug(message, only_once)
 
     def run_pp(self, pp, infodict):
+        # Slow local merges/remuxes can have no download callbacks for a long
+        # time; the network/idle watchdog must not treat that as a stalled transfer.
+        if self._download_watchdog is not None:
+            with self._download_watchdog.pause_for_postprocessing():
+                return self._run_diagnostic_pp(pp, infodict)
+        return self._run_diagnostic_pp(pp, infodict)
+
+    def _run_diagnostic_pp(self, pp, infodict):
         key = pp.pp_key()
         stage = key if key in _STAGES else "other"
         previous = self._pp_diagnostics
