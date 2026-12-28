@@ -33,6 +33,8 @@ from URL_PARSERS.filter_check import is_no_filter_domain
 from URL_PARSERS.filter_utils import create_smart_match_filter, create_legacy_match_filter
 from HELPERS.cached_thumbnail import find_cached_thumbnail
 from HELPERS.postprocessing_diagnostics import DiagnosticYoutubeDL, final_media_path
+from HELPERS.download_watchdog import DownloadWatchdog, DownloadWatchdogExpired
+from contextlib import contextmanager
 from HELPERS.pot_helper import add_pot_to_ytdl_opts, is_age_restriction_error, add_web_creator_to_opts
 from CONFIG.config import Config
 from CONFIG.limits import LimitsConfig
@@ -878,6 +880,37 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
     # Reason returned by the yt-dlp match_filter for the current item (see sanitize_and_filter)
     match_filter_rejection = [None]
     try:
+        # Per-request monotonic deadline: parallel downloads for one user must
+        # never start, clear or extend each other's timer. Preserve the existing
+        # administrator exemption from the overall duration limit.
+        request_timeout = getattr(Config, 'DOWNLOAD_TIMEOUT', LimitsConfig.DOWNLOAD_TIMEOUT)
+        request_deadline = (
+            time.monotonic() + request_timeout
+            if request_timeout > 0 and int(user_id) not in getattr(Config, 'ADMIN', ())
+            else None
+        )
+
+        watchdog_failure = None
+
+        @contextmanager
+        def _video_watchdog(phase, *, enabled=True):
+            nonlocal watchdog_failure
+            if watchdog_failure:
+                raise DownloadWatchdogExpired(watchdog_failure)
+            if not enabled:
+                yield None
+                return
+            try:
+                with DownloadWatchdog(
+                    phase=phase,
+                    idle_seconds=getattr(LimitsConfig, 'DOWNLOAD_NO_PROGRESS_TIMEOUT', 600),
+                    deadline=request_deadline, cancel_event=_cancel_ev, logger=logger,
+                ) as watchdog:
+                    yield watchdog
+            except DownloadWatchdogExpired as exc:
+                watchdog_failure = str(exc)
+                raise
+
         # Check if there is a saved waiting time
         from HELPERS.safe_messeger import read_flood_wait_remaining, _write_flood_wait_file
         flood_remaining, flood_time_str = read_flood_wait_remaining(user_id)
@@ -1318,8 +1351,12 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             if _cancel_ev.is_set():
                 raise Exception("Download cancelled by user (/clean)")
             # Timeout must still apply if the progress message was deleted.
-            if check_download_timeout(user_id):
-                raise Exception(f"Download timeout exceeded ({Config.DOWNLOAD_TIMEOUT // 3600} hours)")
+            # Legacy HLS handling is left unchanged; ordinary video requests
+            # use the local deadline even if their UI progress message is gone.
+            if (is_hls and check_download_timeout(user_id)) or (
+                not is_hls and request_deadline is not None and time.monotonic() >= request_deadline
+            ):
+                raise DownloadWatchdogExpired("Download timeout exceeded (task deadline)")
             # Runtime size guard (log audit 2026-12-27): the pre-download size check
             # allows the download when the size cannot be estimated, so a single
             # video far above the per-user limit (16 GiB under an 8 GB limit) could
@@ -1482,6 +1519,9 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             messages = safe_get_messages(message.chat.id)
             nonlocal current_total_process, error_message, did_cookie_retry, did_proxy_retry, did_live_from_start_retry, did_format_fallback, is_hls, error_message_sent, is_reverse_order, use_range_download, current_playlist_items_override, range_entries_metadata, download_sections, hls_file_found, auto_range_added
             nonlocal did_no_pp_retry, did_local_file_retry, did_resume_retry, download_stage
+            if watchdog_failure:
+                error_message = watchdog_failure
+                return "TERMINAL_ERROR"
             # Initialize hls_file_found for this download attempt
             hls_file_found = False
             # Only the most recent downloader instance may attest to its output.
@@ -2060,11 +2100,16 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 def extract_info_operation(opts):
                     messages = safe_get_messages(message.chat.id)
                     try:
-                        with yt_dlp.YoutubeDL(validated_cookie_options(opts)) as ydl:
-                            logger.info("yt-dlp instance created, starting extract_info...")
-                            info_dict = ydl.extract_info(url, download=False)
-                            logger.info("extract_info completed successfully")
-                            return info_dict
+                        with _video_watchdog("metadata", enabled=not is_hls) as watchdog:
+                            scoped_opts = watchdog.guarded_options(opts) if watchdog else opts
+                            with DiagnosticYoutubeDL(
+                                validated_cookie_options(scoped_opts), diagnostic_logger=logger,
+                                watchdog=watchdog,
+                            ) as ydl:
+                                logger.info("yt-dlp instance created, starting extract_info...")
+                                info_dict = ydl.extract_info(url, download=False)
+                                logger.info("extract_info completed successfully")
+                                return info_dict
                     except Exception as e:
                         error_text = str(e)
                         logger.warning(f"Error in extract_info_operation: {error_text[:200]}")
@@ -2132,16 +2177,22 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                                 logger.info(f"Impersonate fallback failed for {url}, trying proxy fallback")
                                 try:
                                     info_dict = try_with_proxy_fallback(ytdl_opts, url, user_id, extract_info_with_error_tracking)
+                                except DownloadWatchdogExpired:
+                                    raise
                                 except Exception as e3:
                                     logger.error(f"Proxy fallback also failed: {e3}")
                                     info_dict = None
                                 if info_dict is None:
                                     raise Exception("Failed to extract video information with all available proxies and impersonate versions")
+                        except DownloadWatchdogExpired:
+                            raise
                         except Exception as e2:
                             logger.error(f"Impersonate fallback exception: {e2}")
                             # Try proxy fallback as last resort
                             try:
                                 info_dict = try_with_proxy_fallback(ytdl_opts, url, user_id, extract_info_with_error_tracking)
+                            except DownloadWatchdogExpired:
+                                raise
                             except Exception:
                                 pass
                             if info_dict is None:
@@ -2155,6 +2206,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         logger.info(f"Non-Cloudflare error detected for {url}, trying proxy fallback")
                         try:
                             info_dict = try_with_proxy_fallback(ytdl_opts, url, user_id, extract_info_with_error_tracking)
+                        except DownloadWatchdogExpired:
+                            raise
                         except Exception as e3:
                             logger.error(f"Proxy fallback failed: {e3}")
                             info_dict = None
@@ -2352,6 +2405,21 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                             timeout_thread = threading.Thread(target=timeout_handler, daemon=True)
                             timeout_thread.start()
                         
+                        # Keep HLS/live and explicit external downloaders on the
+                        # existing path (they may not emit native progress hooks).
+                        if not is_hls and not opts.get('external_downloader'):
+                            with _video_watchdog("download") as watchdog:
+                                with DiagnosticYoutubeDL(
+                                    validated_cookie_options(watchdog.guarded_options(opts)),
+                                    diagnostic_logger=logger, watchdog=watchdog,
+                                ) as ydl:
+                                    postprocessing_download = ydl
+                                    if ydl.download([url]):
+                                        raise yt_dlp.utils.DownloadError(
+                                            "[download] yt-dlp returned a non-zero exit status; see downloader log"
+                                        )
+                            return True
+
                         with DiagnosticYoutubeDL(validated_cookie_options(opts), diagnostic_logger=logger) as ydl:
                             postprocessing_download = ydl
                             if is_hls and opts.get('proxy'):
@@ -2487,6 +2555,9 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     cycle_thread.join(timeout=1)
                 
                 error_message = str(e)
+                if is_download_limit(error_message):
+                    logger.warning("Download stopped by bot limit, no further attempts: %s", error_message)
+                    return "TERMINAL_ERROR"
                 logger.error(f"DownloadError [stage={download_stage}, domain={urlparse(url).netloc}]: {error_message}")
                 
                 # Handle broken thumbnail URL scheme (e.g. "litthttps" from generic extractor)
@@ -2524,11 +2595,24 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     short_opts = attempt_opts.copy()
                     short_opts['outtmpl'] = _short_outtmpl
                     try:
-                        with yt_dlp.YoutubeDL(validated_cookie_options({**ytdl_opts, **short_opts})) as short_ydl:
-                            short_info = short_ydl.extract_info(url, download=True)
+                        with _video_watchdog("download", enabled=not is_hls and not ytdl_opts.get('external_downloader')) as watchdog:
+                            combined_opts = {**ytdl_opts, **short_opts}
+                            if watchdog:
+                                combined_opts = watchdog.guarded_options(combined_opts)
+                            with DiagnosticYoutubeDL(
+                                validated_cookie_options(combined_opts), diagnostic_logger=logger,
+                                watchdog=watchdog,
+                            ) as short_ydl:
+                                short_info = short_ydl.extract_info(url, download=True)
                         if short_info:
                             logger.info(f"Successfully downloaded with short filename: {_short_outtmpl}")
                             return short_info
+                    except DownloadWatchdogExpired as short_e:
+                        error_message = str(short_e)
+                        if is_user_cancelled(error_message):
+                            error_message_sent = True
+                            return None
+                        return "TERMINAL_ERROR"
                     except Exception as short_e:
                         logger.error(f"Short filename retry also failed: {short_e}")
                         log_error_to_channel(message, f"Short filename retry failed: {str(short_e)[:300]}", url)
@@ -3386,6 +3470,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
         consecutive_no_videos_skips = 0
         MAX_CONSECUTIVE_NO_VIDEOS_SKIPS = 5
         for idx, current_index in enumerate(indices_to_download):
+            if watchdog_failure:
+                break
             match_filter_rejection[0] = None  # fresh reason for each playlist item
             _quota_item_counted = False  # one item = one quota unit, however many parts it is sent in
             if daily_quota.remaining(message, daily_quota.VIDEO) == 0:
@@ -3465,6 +3551,9 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
 
                 for attempt_no, attempt in enumerate(attempts, 1):
                     result = try_download(url, attempt)
+                    if watchdog_failure:
+                        error_message = watchdog_failure
+                        result = "TERMINAL_ERROR"
                     
                     # If download failed and it's a YouTube URL, try automatic cookie retry
                     # (skipped for deterministic errors: no cookie can fix them)
@@ -3479,7 +3568,10 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                             user_id, url, try_download, url, attempt
                         )
                         
-                        if retry_result is not None:
+                        if watchdog_failure:
+                            error_message = watchdog_failure
+                            result = "TERMINAL_ERROR"
+                        elif retry_result is not None:
                             logger.info(f"Video download retry with different cookies successful for user {user_id}")
                             result = retry_result
                             did_cookie_retry = True

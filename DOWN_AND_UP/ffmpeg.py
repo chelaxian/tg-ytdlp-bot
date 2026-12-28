@@ -1,4 +1,5 @@
 from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.postprocessing_diagnostics import split_failure_fields
 
 import os
 import math
@@ -166,7 +167,9 @@ def _extract_split_part(video_path, start_time, end_time, targetname):
         if os.path.isfile(targetname) and os.path.getsize(targetname) > 0:
             return True
     except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning(f"Stream-copy split failed, falling back to re-encode: {exc}")
+        logger.warning("[FFMPEG-SPLIT] phase=copy %s; falling back to re-encode", split_failure_fields(exc))
+    else:
+        logger.warning("[FFMPEG-SPLIT] phase=copy reason=no_output")
 
     # Re-encode fallback: precise cut; slow but correct.
     # Allow ~1 minute per second of video (very generous), 10-minute floor.
@@ -180,9 +183,12 @@ def _extract_split_part(video_path, start_time, end_time, targetname):
     timeout = max(600, int(duration) * 60)
     try:
         subprocess.run(command, check=True, capture_output=True, timeout=timeout)
-        return os.path.isfile(targetname) and os.path.getsize(targetname) > 0
+        if os.path.isfile(targetname) and os.path.getsize(targetname) > 0:
+            return True
+        logger.error("[FFMPEG-SPLIT] phase=reencode reason=no_output")
+        return False
     except (OSError, subprocess.SubprocessError) as exc:
-        logger.error(f"Failed to extract split part: {exc}")
+        logger.error("[FFMPEG-SPLIT] phase=reencode %s", split_failure_fields(exc))
         return False
 
 

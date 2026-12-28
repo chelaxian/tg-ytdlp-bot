@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock
 R=Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(R))
-from HELPERS.cookie_file import validated_cookie_options
+from HELPERS.cookie_file import validated_cookie_options, select_scoped_cookie_options
 
 class DownloadError(Exception): pass
 class Msg:
@@ -21,6 +21,7 @@ def module(name, **attrs):
 
 def functions(path, names, env, nonlocals=False):
     env.setdefault("validated_cookie_options", validated_cookie_options)
+    env.setdefault("select_scoped_cookie_options", select_scoped_cookie_options)
     tree=ast.parse((R/path).read_text(encoding='utf-8-sig'))
     selected=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in names]
     if nonlocals:
@@ -71,6 +72,12 @@ class Tests(unittest.TestCase):
         env.update({k:classifier[k] for k in ['should_abort_retries','is_format_unavailable','is_missing_local_file','classify_retryability']})
         env.update(is_playlist_from_info_dict=lambda *a:False, DomainsConfig=types.SimpleNamespace(YTDLP_ONLY_DOMAINS=[]), _record_net_error=Mock())
         module('CONFIG.errors',is_geo_block_error=lambda *a:False,has_country_list_in_error=lambda *a:False,classify_yt_dlp_error=lambda *a:'UNKNOWN')
+        from contextlib import nullcontext
+        from HELPERS.download_watchdog import DownloadWatchdogExpired
+        env.update(watchdog_failure=None, _video_watchdog=lambda *a, **k: nullcontext(types.SimpleNamespace(guarded_options=lambda o:o) if k.get('enabled',True) else None),
+                   DownloadWatchdogExpired=DownloadWatchdogExpired,
+                   DiagnosticYoutubeDL=lambda opts, **kwargs: env['yt_dlp'].YoutubeDL(opts))
+        env.update({k:classifier[k] for k in ['is_user_cancelled','is_download_limit']})
         env['FORMAT_FALLBACK_SELECTOR']='bv*+ba/b'
         functions('DOWN_AND_UP/down_and_up.py',['_retry_backoff_seconds','try_download'],env,True)
         self.env=env
@@ -143,7 +150,7 @@ class Tests(unittest.TestCase):
         # Execute the real outer format loop and final report, stopping before
         # bookkeeping/breaks belonging to the enclosing playlist loop.
         final.body = final.body[:next(i for i, n in enumerate(final.body) if isinstance(n, ast.With))]
-        code = compile(ast.fix_missing_locations(ast.Module(body=[loop, final], type_ignores=[])), '<production-loop>', 'exec')
+        code = compile(ast.fix_missing_locations(ast.Module(body=[ast.For(target=ast.Name(id='_once',ctx=ast.Store()),iter=ast.Tuple(elts=[ast.Constant(1)],ctx=ast.Load()),body=[loop,final],orelse=[])], type_ignores=[])), '<production-loop>', 'exec')
         for succeeds in (True, False):
             with self.subTest(succeeds=succeeds):
                 self.env.update(is_youtube_url=lambda *a: True, is_cookie_error=lambda *a: True,
