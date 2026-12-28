@@ -5326,7 +5326,6 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                             is_sub_paid_for_logging = (sub_burn_star_count > 0) and is_private_chat
                             is_any_paid_for_logging = is_paid_for_logging or is_sub_paid_for_logging
                             # Для отправки пользователю проверяем админа
-                            from HELPERS.limitter import should_apply_limits_to_admin
                             is_paid_for_user = is_paid_for_logging and should_apply_limits_to_admin(user_id=user_id, message=message)
                             
                             # Handle different content types according to new logic
