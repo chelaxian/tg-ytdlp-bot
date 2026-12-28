@@ -18,7 +18,7 @@ from pyrogram.errors import FloodWait
 from HELPERS.app_instance import get_app
 from HELPERS.logger import logger, send_to_logger, send_to_user, send_to_all, send_error_to_user, log_error_to_channel, sanitize_error_message
 from HELPERS.limitter import TimeFormatter, humanbytes, check_user
-from HELPERS.download_status import acquire_download_slot, set_active_download, clear_download_start_time, check_download_timeout, start_hourglass_animation, start_cycle_progress, progress_bar, playlist_errors, playlist_errors_lock, register_download_cancel_event, unregister_download_cancel_event
+from HELPERS.download_status import acquire_download_slot, get_active_download, set_active_download, clear_download_start_time, check_download_timeout, start_hourglass_animation, start_cycle_progress, progress_bar, playlist_errors, playlist_errors_lock, register_download_cancel_event, unregister_download_cancel_event
 from HELPERS.safe_messeger import safe_delete_messages, safe_edit_message_text, safe_forward_messages
 from HELPERS.filesystem_hlp import sanitize_filename, sanitize_filename_strict, create_directory, check_disk_space, cleanup_user_temp_files
 from HELPERS.ytdlp_errors import should_abort_retries, is_missing_local_file, classify_retryability, is_temporary_access_block, is_user_cancelled
@@ -34,7 +34,7 @@ from HELPERS.pot_helper import add_pot_to_ytdl_opts, is_age_restriction_error
 from CONFIG.limits import LimitsConfig
 from HELPERS.fallback_helper import should_fallback_to_gallery_dl
 from HELPERS.upload_guard import timed_upload, UploadAlreadyInProgressError
-from HELPERS import daily_quota
+from HELPERS import daily_quota, user_disk_limit
 import subprocess
 from urllib.parse import urlparse
 from PIL import Image
@@ -755,6 +755,10 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
         if not check_disk_space(user_folder, 280 * 1024 * 1024 * video_count):
             send_to_user(message, safe_get_messages(user_id).ERROR_NO_DISK_SPACE_MSG)
             return
+        if not user_disk_limit.can_start(user_id, message, 280 * 1024 * 1024 * video_count, get_active_download(user_id)):
+            safe_send_message(user_id, safe_get_messages(user_id).AUDIO_WAIT_MSG,
+                              reply_parameters=ReplyParameters(message_id=message.id))
+            return
 
         # Create user directory (subscription already checked in video_extractor)
         user_dir = os.path.join("users", str(user_id))
@@ -977,6 +981,7 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
             # Check the timeout
             if check_download_timeout(user_id):
                 raise Exception(f"Download timeout exceeded ({Config.DOWNLOAD_TIMEOUT // 3600} hours)")
+            user_disk_limit.check_progress(user_id, message, _cancel_ev)
             current_time = time.time()
             
             def build_progress_metadata(downloaded_bytes, total_bytes):
@@ -3198,6 +3203,7 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
             unregister_download_cancel_event(user_id, _cancel_ev)
         except Exception:
             pass
+        user_disk_limit.forget_task(user_id, _cancel_ev)
         # Release the in-flight registration of the download directory (#385, #451)
         if _registered_download_dir:
             from HELPERS.filesystem_hlp import release_download_dir as _release_dir
