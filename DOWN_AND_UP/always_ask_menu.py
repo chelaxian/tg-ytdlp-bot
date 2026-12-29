@@ -334,7 +334,6 @@ def extract_button_data(format_line):
             continue
         
         # Check for filesize pattern (only KiB/MiB/GiB)
-        import re
         if re.match(r'^\d+\.?\d*(KiB|MiB|GiB)$', part, re.IGNORECASE):
             formatted_size = format_filesize(part)
             if formatted_size:
@@ -1654,7 +1653,7 @@ def load_ask_info(user_id, url):
                     data = json.load(f)
                 logger.info(f"Using ask_formats.json from download directory: {download_cache_file}")
                 cached = data.get(url)
-                return None if _is_error_info(cached) else cached
+                return cached if isinstance(cached, dict) and not _is_error_info(cached) else None
         
         # Fallback to user root directory
         path = _ask_cache_path(user_id)
@@ -1664,7 +1663,7 @@ def load_ask_info(user_id, url):
             logger.info(f"Using ask_formats.json from user directory: {path}")
             cached = data.get(url)
             # Error dicts cached by older versions must not mask a fresh extraction
-            return None if _is_error_info(cached) else cached
+            return cached if isinstance(cached, dict) and not _is_error_info(cached) else None
     except Exception as e:
         logger.warning(f"Failed to load ask_formats.json: {e}")
         return None
@@ -5732,7 +5731,6 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
         has_subs_video = False
         if isinstance(info, dict):
             try:
-                from URL_PARSERS.youtube import is_youtube_url
                 if is_youtube_url(url):
                     subs = info.get('subtitles') or {}
                     auto_caps = info.get('automatic_captions') or {}
@@ -7352,8 +7350,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                 or safe_get_messages(user_id).ALWAYS_ASK_THIS_TWEET_DOES_NOT_CONTAIN_MSG in emsg
             ):
                 try:
-                    from COMMANDS.image_cmd import image_command
-                    from HELPERS.safe_messeger import fake_message
+                    from COMMANDS.image_cmd import image_command as fallback_image_command
+                    from HELPERS.safe_messeger import fake_message as fallback_fake_message
                 except Exception as imp_e:
                     logger.error(f"Failed to import gallery-dl fallback handlers (menu): {imp_e}")
                 else:
@@ -7415,7 +7413,7 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                         # For groups, preserve original chat_id and message_thread_id
                         original_chat_id = user_id
                         message_thread_id = None  # This is for private chat fallback
-                        image_command(app, fake_message(fallback_text, user_id, original_chat_id=original_chat_id, message_thread_id=message_thread_id, original_message=None))
+                        fallback_image_command(app, fallback_fake_message(fallback_text, user_id, original_chat_id=original_chat_id, message_thread_id=message_thread_id, original_message=None))
                         logger.info(f"Triggered gallery-dl fallback via /img from Always Ask menu, is_nsfw={is_nsfw}, range={start_range}-{end_range}")
                         return
                     except Exception as call_e:

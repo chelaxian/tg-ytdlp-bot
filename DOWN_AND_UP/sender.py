@@ -188,7 +188,6 @@ def send_videos(
             mp4_path = os.path.splitext(video_abs_path)[0] + "_remuxed.mp4"
             if not os.path.exists(mp4_path):
                 logger.info(f"Remuxing unsupported format ({os.path.splitext(video_abs_path)[1]}) to MP4: {video_abs_path}")
-                import subprocess
                 result = subprocess.run(
                     ['ffmpeg', '-y', '-i', video_abs_path, '-c', 'copy', '-movflags', '+faststart', mp4_path],
                     capture_output=True, text=True, timeout=120

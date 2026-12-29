@@ -1467,7 +1467,6 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
                         # Если используется прокси и HLS - добавляем таймаут для быстрого прерывания
                         if is_hls and opts.get('proxy'):
                             import signal
-                            import threading
                             
                             # Флаг для отслеживания ошибок 403
                             hls_403_detected = threading.Event()
@@ -2269,7 +2268,6 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
             # Безопасная проверка домена через urlparse
             is_youtube = False
             try:
-                from urllib.parse import urlparse
                 parsed_url = urlparse(url)
                 url_hostname = (parsed_url.hostname or '').lower()
                 is_youtube = url_hostname in ('youtube.com', 'www.youtube.com', 'youtu.be', 'www.youtu.be') or \
