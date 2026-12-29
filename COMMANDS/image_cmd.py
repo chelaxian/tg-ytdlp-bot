@@ -525,7 +525,6 @@ def get_file_date(file_path, original_url=None, user_id=None):
 def create_unique_download_path(user_id, url):
     """Create unique download path based on user ID and URL structure"""
     try:
-        import time
         import random
         from urllib.parse import urlparse
         

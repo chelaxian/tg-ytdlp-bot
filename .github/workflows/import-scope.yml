@@ -21,5 +21,6 @@ jobs:
           python3 -m unittest discover -s tests -p test_size_guard_scope.py -v
           python3 -m unittest discover -s tests -p test_shadowing_imports.py -v
           python3 -m unittest discover -s tests -p test_import_shadowing_checker.py -v
+          python3 -m unittest discover -s tests -p test_import_shadowing_runtime.py -v
       - name: Check tracked Python files for new import shadowing risks
         run: python3 scripts/check_import_shadowing.py

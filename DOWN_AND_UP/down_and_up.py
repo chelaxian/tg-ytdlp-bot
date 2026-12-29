@@ -2403,7 +2403,6 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         # Если используется прокси и HLS - добавляем таймаут для быстрого прерывания
                         if is_hls and opts.get('proxy'):
                             import signal
-                            import threading
                             
                             # Флаг для отслеживания ошибок 403
                             hls_403_detected = threading.Event()

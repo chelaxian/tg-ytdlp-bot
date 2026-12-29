@@ -1538,7 +1538,6 @@ def handle_args_text_input(app, message):
         elif param_type == "json":
             # Validate JSON input
             try:
-                import json
                 parsed_json = json.loads(text)
                 if not isinstance(parsed_json, dict):
                     _invalid(messages.ARGS_JSON_MUST_BE_OBJECT_MSG)
