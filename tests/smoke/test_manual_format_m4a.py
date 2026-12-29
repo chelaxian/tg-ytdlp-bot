@@ -107,7 +107,7 @@ class ManualM4ARoute(unittest.TestCase):
         env = dict(self.env, app=self.app, message=message, info_dict=self.info, user_id=17,
                    sanitize_error_message=str, proc_msg_id=99, started_items=[],
                    selected_m4a=self.path(), successful_uploads=0, _delivery_confirmed=False,
-                   _request_failed=False, logger=Mock(), daily_quota=Mock(), send_error_to_user=Mock(),
+                   sent_audio_paths=set(), _request_failed=False, logger=Mock(), daily_quota=Mock(), send_error_to_user=Mock(),
                    safe_get_messages=Mock(return_value=SimpleNamespace(
                        ERROR_SENDING_VIDEO_MSG="Error: {error}", RATE_LIMIT_WITH_TIME_MSG="Wait {time}")),
                    safe_edit_message_text=Mock(side_effect=notice_error), _write_flood_wait_file=Mock(),

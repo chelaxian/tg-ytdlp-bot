@@ -102,6 +102,46 @@ def _selected_m4a_path(info, download_dir):
     return path
 
 
+_AUDIO_RESULT_EXTS = (".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg", ".wav")
+_VIDEO_RESULT_EXTS = (".mp4", ".mkv", ".webm", ".ts", ".mpegts", ".avi", ".mov", ".flv",
+                      ".3gp", ".3g2", ".ogv", ".wmv", ".asf", ".m4v")
+
+
+def _audio_only_result_path(info, download_dir, already_sent=()):
+    """Finished audio file of an item whose source has no video at all (#579).
+
+    A video quality from the menu falls back to "best", which is plain audio for
+    podcasts and SoundCloud. Any video or unfinished file in the directory keeps
+    the normal video handling.
+    """
+    try:
+        names = os.listdir(download_dir)
+    except OSError:
+        return None
+    if any(name.lower().endswith(_VIDEO_RESULT_EXTS + (".part", ".ytdl")) for name in names):
+        return None
+    own_stem = f"vid_{info.get('id')}"
+    candidates = []
+    for name in sorted(names):
+        stem, ext = os.path.splitext(name)
+        # "vid_<id>.f140.m4a" is a leftover of a failed merge, not a result.
+        if (not name.startswith("vid_") or ext.lower() not in _AUDIO_RESULT_EXTS
+                or stem != own_stem and re.search(r"\.f[^.]+$", stem)):
+            continue
+        path = os.path.join(os.path.realpath(download_dir), name)
+        try:
+            if (path not in already_sent and not os.path.islink(path)
+                    and 0 < os.path.getsize(path) <= 2000 * 1024 * 1024):
+                candidates.append((stem, path))
+        except OSError:
+            continue
+    exact = [path for stem, path in candidates if stem == own_stem]
+    if len(exact) == 1:
+        return exact[0]
+    # yt-dlp may rewrite unusual ids in the file name; accept only a clear match.
+    return candidates[0][1] if len(candidates) == 1 else None
+
+
 def _send_selected_m4a(app, message, path, info):
     user_id = message.chat.id
     reply = ReplyParameters(message_id=message.id)
@@ -1514,6 +1554,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             last_update = current_time
 
         successful_uploads = 0
+        sent_audio_paths = set()  # audio-only results already delivered by this task
 
         def try_download(url, attempt_opts):
             messages = safe_get_messages(message.chat.id)
@@ -3751,6 +3792,10 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             selected_m4a = None
             if format_override and not download_sections and not match_filter_rejection[0]:
                 selected_m4a = _selected_m4a_path(info_dict, user_dir_name)
+            if not selected_m4a and not match_filter_rejection[0]:
+                selected_m4a = _audio_only_result_path(info_dict, user_dir_name, sent_audio_paths)
+                if selected_m4a:
+                    logger.info("Source has no video, sending the audio file: %s", os.path.basename(selected_m4a))
             if selected_m4a:
                 try:
                     audio_msg = _send_selected_m4a(app, message, selected_m4a, info_dict)
@@ -3775,6 +3820,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         error=sanitize_error_message(str(audio_error))))
                     continue
                 _delivery_confirmed = True
+                sent_audio_paths.add(selected_m4a)
                 successful_uploads += 1
                 daily_quota.record(message, daily_quota.VIDEO)
                 try:
