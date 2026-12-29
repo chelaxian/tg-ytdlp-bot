@@ -407,7 +407,6 @@ def url_distractor(app, message):
             from COMMANDS.search import search_command
             return search_command(app, fake_msg)
         elif mapped == Config.COOKIES_FROM_BROWSER_COMMAND:
-            from COMMANDS.cookies_cmd import cookies_from_browser
             return cookies_from_browser(app, fake_msg)
         elif mapped == Config.LINK_COMMAND:
             from COMMANDS.link_cmd import link_command
@@ -442,7 +441,6 @@ def url_distractor(app, message):
         elif mapped == Config.CHECK_COOKIE_COMMAND:
             return checking_cookie_file(app, fake_msg)
         elif mapped == Config.IMG_COMMAND:
-            from COMMANDS.image_cmd import image_command
             return image_command(app, fake_msg)
         elif mapped == Config.ARGS_COMMAND:
             from COMMANDS.args_cmd import args_command
@@ -686,7 +684,6 @@ def url_distractor(app, message):
 
     # /Img Command
     if text.startswith(Config.IMG_COMMAND):
-        from COMMANDS.image_cmd import image_command
         image_command(app, message)
         return
 

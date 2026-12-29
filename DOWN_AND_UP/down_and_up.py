@@ -4034,7 +4034,6 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
             # Apply explicit trimming if download_sections was specified
             # This ensures trimming even if download_sections didn't work (e.g., for HLS streams)
             if download_sections and downloaded_abs_path and os.path.exists(downloaded_abs_path):
-                import re
                 trim_match = re.match(r'\*(\d{2}):(\d{2}):(\d{2})-(\d{2}):(\d{2}):(\d{2})', download_sections)
                 if trim_match:
                     start_h, start_m, start_s, end_h, end_m, end_s = map(int, trim_match.groups())
