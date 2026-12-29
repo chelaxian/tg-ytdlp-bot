@@ -496,7 +496,6 @@ def down_and_audio(app, message, url, tags, quality_key=None, playlist_name=None
     is_playlist = video_count > 1 or is_playlist_with_range(original_text)
     
     # Получаем video_end_with из original_text, если он там есть
-    from URL_PARSERS.tags import extract_url_range_tags
     _, parsed_start, parsed_end, _, _, _, _ = extract_url_range_tags(original_text)
     video_end_with = parsed_end if parsed_end != 1 or parsed_start != 1 else (video_start_with + video_count - 1)
     
