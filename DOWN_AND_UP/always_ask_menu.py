@@ -865,6 +865,25 @@ def _is_error_info(info):
     return isinstance(info, dict) and bool(info.get('error')) and not info.get('formats') and not info.get('entries')
 
 
+def _json_safe_formats(formats):
+    """Copies of the format dicts without values json cannot store.
+
+    yt-dlp puts a functools.partial into ``fragments`` of YouTube live formats;
+    one such value used to make the whole menu cache unsaveable.
+    """
+    safe = []
+    for fmt in formats or []:
+        clean = {}
+        for name, value in fmt.items():
+            try:
+                json.dumps(value)
+            except (TypeError, ValueError):
+                continue
+            clean[name] = value
+        safe.append(clean)
+    return safe
+
+
 def save_ask_info(user_id, url, info, download_dir=None):
     # Never cache a failure dict: it would be served as "video info" on the
     # next open of the menu and render a broken, format-less menu.
@@ -886,7 +905,7 @@ def save_ask_info(user_id, url, info, download_dir=None):
             data[url] = {
                 "title": info.get("title"),
                 "id": info.get("id"),
-                "formats": info.get("formats", []),
+                "formats": _json_safe_formats(info.get("formats")),
                 "duration": info.get("duration")
             }
             atomic_write_json(download_ask_file, data, ensure_ascii=False, indent=2)
@@ -901,7 +920,7 @@ def save_ask_info(user_id, url, info, download_dir=None):
             data[url] = {
                 "title": info.get("title"),
                 "id": info.get("id"),
-                "formats": info.get("formats", []),
+                "formats": _json_safe_formats(info.get("formats")),
                 "duration": info.get("duration")
             }
             atomic_write_json(path, data, ensure_ascii=False, indent=2)
@@ -4807,8 +4826,6 @@ def show_formats_from_cache(app, callback_query, format_lines, page, url):
                 keyboard_rows.append([InlineKeyboardButton(button_text, callback_data=callback_data)])
         else:
             logger.warning(f"Invalid format line structure: {format_line}")
-    else:
-        logger.warning(f"Skipping invalid format_id for button: {format_id}")
     
     # Add navigation buttons
     nav_row = []
