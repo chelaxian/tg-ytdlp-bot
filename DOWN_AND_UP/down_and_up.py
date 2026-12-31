@@ -49,6 +49,10 @@ from urllib.parse import urlparse
 from DATABASE.cache_db import dub_cache_key, audio_lang_from_format, get_cached_playlist_message_ids, get_cached_message_ids, save_to_video_cache, save_to_playlist_cache, remove_playlist_cache_entries
 from HELPERS.cache_repost import repost_playlist_items, repost_single
 from HELPERS.qualifier import get_quality_by_min_side, ceil_to_popular
+from HELPERS.tiktok_quality import (
+    is_tiktok_quality_url, is_tiktok_quality_key, select_tiktok_format,
+    tiktok_quality_selector, tiktok_preferred_codec,
+)
 from HELPERS.logger import send_to_all  # Импорт в самом конце для гарантии видимости
 from HELPERS.safe_messeger import safe_forward_messages  # Дублирующий импорт для устранения ошибки видимости
 from pyrogram import enums
@@ -1174,6 +1178,7 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
         # if use_default_format is True, then do not take from format.txt, but use default ones
         custom_format_path = os.path.join(user_dir_name, "format.txt")
         use_default_format = False
+        custom_format = ""
         if not format_override and os.path.exists(custom_format_path):
             with open(custom_format_path, "r", encoding="utf-8") as f:
                 custom_format = f.read().strip()
@@ -1229,6 +1234,18 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                         'prefer_ffmpeg': True, 'merge_output_format': user_merge_format, 'extract_flat': False},
                         {'format': 'best', 'prefer_ffmpeg': False, 'extract_flat': False}
                     ]
+
+        # A semantic TikTok quality is not an AVC-only selector. Preserve
+        # explicitly pinned format IDs and user's raw format expressions.
+        tiktok_quality_mode = is_tiktok_quality_url(url) and (
+            (is_tiktok_quality_key(quality_key) and format_override != quality_key)
+            or (quality_key == "best" and format_override == "best")
+            or (quality_key is None and not format_override and (
+                use_default_format or not os.path.exists(custom_format_path)
+                or custom_format.lower() == "best"
+            ))
+        )
+        tiktok_requested_quality = quality_key or "best"
 
         status_msg = safe_send_message(user_id, safe_get_messages(user_id).VIDEO_PROCESSING_MSG, message=message)
         hourglass_msg = safe_send_message(user_id, safe_get_messages(user_id).PLEASE_WAIT_MSG, message=message)
@@ -2048,6 +2065,22 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                 # the actual error (issue #483).
                 requested_format = attempt_opts.get('format', '')
                 available_formats = (check_info.get('formats') or []) if isinstance(check_info, dict) else []
+                if tiktok_quality_mode and is_tiktok_quality_url(url):
+                    # A first playlist item's format IDs are not portable to
+                    # other items. Use short-side filters for ranges.
+                    selected_tiktok = None if is_playlist else select_tiktok_format(
+                        available_formats, tiktok_requested_quality,
+                        tiktok_preferred_codec(requested_format),
+                    )
+                    if (not is_playlist and available_formats and selected_tiktok is None
+                            and tiktok_requested_quality != 'best'):
+                        error_message = "Requested format is not available: TikTok " + tiktok_requested_quality
+                        return "FORMAT_NOT_AVAILABLE"
+                    ytdl_opts['format'] = tiktok_quality_selector(tiktok_requested_quality, selected_tiktok)
+                    ytdl_opts['format_sort'] = ['res', 'fps']
+                    ytdl_opts['format_sort_force'] = True
+                    requested_format = ytdl_opts['format']
+                    logger.info(f"TikTok selected quality {tiktok_requested_quality}: {requested_format}")
                 if requested_format and requested_format != 'best' and available_formats:
                     format_found = False
                     
@@ -2831,7 +2864,8 @@ def down_and_up(app, message, url, playlist_name, video_count, video_start_with,
                     # YouTube often lacks, so it failed exactly where the
                     # fallback was needed (issue #362). After this the error is
                     # terminal: the cascade stops on FORMAT_NOT_AVAILABLE.
-                    if not did_format_fallback and attempt_opts.get('format') != FORMAT_FALLBACK_SELECTOR:
+                    if (not did_format_fallback and attempt_opts.get('format') != FORMAT_FALLBACK_SELECTOR
+                            and not (tiktok_quality_mode and tiktok_requested_quality != 'best')):
                         logger.warning(f"Format not available, retrying once with format='{FORMAT_FALLBACK_SELECTOR}': {error_message}")
                         did_format_fallback = True
                         fallback_opts = attempt_opts.copy()
