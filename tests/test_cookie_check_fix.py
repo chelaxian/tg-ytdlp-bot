@@ -1,11 +1,14 @@
+import ast
+import os
 import re
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Verify the fix logic offline: simulate both recipes against recorded observations
 # and check no test-time extractor_args forcing remains in cookie tests.
-src = open('COMMANDS/cookies_cmd.py', encoding='utf-8', errors='replace').read().replace('\r\n', '\n')
+src = open(REPO_ROOT + '/COMMANDS/cookies_cmd.py', encoding='utf-8', errors='replace').read().replace('\r\n', '\n')
 
 # find function bodies
-import ast
 tree = ast.parse(src)
 fns = {}
 for node in ast.walk(tree):

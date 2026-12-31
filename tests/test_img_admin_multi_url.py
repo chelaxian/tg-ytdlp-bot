@@ -14,13 +14,18 @@ Covers:
 Run with: python3 -m unittest test_img_admin_multi_url
 """
 import ast
+import os
 import sys
 import types
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 ENGINE_ROUTER = ROOT / 'URL_PARSERS' / 'engine_router.py'
 URL_EXTRACTOR = ROOT / 'URL_PARSERS' / 'url_extractor.py'
 VIDEO_EXTRACTOR = ROOT / 'URL_PARSERS' / 'video_extractor.py'

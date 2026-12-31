@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 
-SOURCE = Path(__file__).resolve().parent / 'COMMANDS' / 'image_cmd.py'
+SOURCE = Path(__file__).resolve().parent.parent / 'COMMANDS' / 'image_cmd.py'
 
 
 def run_ranges(ranges, cap):

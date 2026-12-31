@@ -1,4 +1,9 @@
 """Run with: python3 -m unittest test_command_reverse_ranges"""
+import os
+import sys
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 import logging
 import sys
 import types
@@ -35,7 +40,7 @@ class CommandReverseRangeTests(unittest.TestCase):
                 self.assertEqual(pu.command_args_to_range_text([spec, URL], 50), URL + '*' + expected)
 
     def test_reverse_video_does_not_stop_after_five_missing_items(self):
-        path = pathlib.Path(__file__).resolve().parent / 'DOWN_AND_UP/down_and_up.py'
+        path = pathlib.Path(__file__).resolve().parent.parent / 'DOWN_AND_UP/down_and_up.py'
         tree = ast.parse(path.read_text(encoding='utf-8'))
         threshold = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
                          and 'consecutive_no_videos_skips >= MAX_CONSECUTIVE_NO_VIDEOS_SKIPS' in ast.unparse(n.test))
@@ -48,7 +53,7 @@ class CommandReverseRangeTests(unittest.TestCase):
                                              is_reverse_order=False)))
 
     def test_audio_handler_passes_normalized_text_to_downloader(self):
-        path = pathlib.Path(__file__).resolve().parent / 'COMMANDS/other_handlers.py'
+        path = pathlib.Path(__file__).resolve().parent.parent / 'COMMANDS/other_handlers.py'
         tree = ast.parse(path.read_text(encoding='utf-8'))
         node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'audio_command_handler')
         node.decorator_list = []
@@ -73,7 +78,7 @@ class CommandReverseRangeTests(unittest.TestCase):
             self.assertEqual(parsed.pop(), (f'/audio {URL}*100*1', 100, 100))
 
     def test_partial_reverse_cache_is_not_replayed_before_downloads(self):
-        root = pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent.parent
         for file in ('DOWN_AND_UP/down_and_up.py', 'DOWN_AND_UP/down_and_audio.py'):
             tree = ast.parse((root / file).read_text(encoding='utf-8'))
             guards = [n for n in ast.walk(tree) if isinstance(n, ast.If)
@@ -96,7 +101,7 @@ class CommandReverseRangeTests(unittest.TestCase):
             self.assertEqual(env['uncached_indices'], [3])
 
     def test_quality_menu_callback_bypasses_cache_for_descending_range(self):
-        root = pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'DOWN_AND_UP/always_ask_menu.py').read_text(encoding='utf-8'))
         guards = [n for n in ast.walk(tree) if isinstance(n, ast.If)
                   and ast.unparse(n.test) == 'len(requested_indices) > 1 and requested_indices[0] > requested_indices[-1]'
@@ -119,7 +124,7 @@ class CommandReverseRangeTests(unittest.TestCase):
     def test_quality_menu_recovers_reverse_range_from_command_message(self):
         # reply_to_message.text still carries the raw '/vid -10-3 URL' form: the
         # menu callback must rebuild the normalized 'URL*N*M' range from it.
-        root = pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'DOWN_AND_UP/always_ask_menu.py').read_text(encoding='utf-8'))
         node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                     and n.name == '_recover_command_range_text')
@@ -142,7 +147,7 @@ class CommandReverseRangeTests(unittest.TestCase):
         # The downloader re-parses message.text for the range end/direction: the
         # menu callback must rewrite it with the recovered URL*N*M form before
         # calling down_and_up/down_and_audio (3 branches: generic, manual, other_id).
-        root = pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'DOWN_AND_UP/always_ask_menu.py').read_text(encoding='utf-8'))
         mutations = [n for n in ast.walk(tree) if isinstance(n, ast.Try)
                      if 'original_message.text = original_text' in ast.unparse(n)]
@@ -152,7 +157,7 @@ class CommandReverseRangeTests(unittest.TestCase):
         # /audio -100-1 on a playlist shorter than 100: yt-dlp answers missing
         # positions with empty entries; the loop must SKIP them (like the video
         # loop's NO_VIDEOS_SKIP), not raise and abort the whole playlist.
-        root = pathlib.Path(__file__).resolve().parent
+        root = pathlib.Path(__file__).resolve().parent.parent
         tree = ast.parse((root / 'DOWN_AND_UP/down_and_audio.py').read_text(encoding='utf-8'))
         sites = [n for n in ast.walk(tree) if isinstance(n, ast.If)
                  and 'actual_index < len(entries)' in ast.unparse(n.test)
