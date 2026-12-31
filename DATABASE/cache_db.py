@@ -25,6 +25,7 @@ from HELPERS.logger import logger, send_to_user, send_to_logger
 from DATABASE.firebase_init import db
 # NOTE: To avoid circular imports during module load, import URL_PARSERS modules lazily inside functions.
 from HELPERS.qualifier import ceil_to_popular
+from HELPERS.tiktok_quality import is_tiktok_quality_url, tiktok_cache_key, tiktok_visible_cache_keys
 from DATABASE.firebase_init import db_child_by_path
 from DATABASE.download_firebase import download_firebase_dump
 from DATABASE.db_mode import active_engine, is_firebase, is_json, is_sql
@@ -705,6 +706,7 @@ def _playlist_url_hashes(playlist_url: str) -> list:
 
 
 def _video_paths(url: str, quality_key: str) -> list:
+    quality_key = tiktok_cache_key(url, quality_key)
     return [f"{Config.VIDEO_CACHE_DB_PATH}/{h}/{quality_key}" for h in _video_url_hashes(url)]
 
 
@@ -723,10 +725,11 @@ def save_to_playlist_cache(playlist_url: str, quality_key: str, video_indices: l
         return
     try:
         hashes = _playlist_url_hashes(playlist_url)
+        storage_key = tiktok_cache_key(playlist_url, quality_key)
         values = {}
         if clear:
             for h in hashes:
-                values[f"{Config.PLAYLIST_CACHE_DB_PATH}/{h}/{quality_key}"] = None
+                values[f"{Config.PLAYLIST_CACHE_DB_PATH}/{h}/{storage_key}"] = None
         else:
             if not message_ids or not video_indices:
                 logger.warning(f"[CACHE] playlist save skipped (no ids/indices): {playlist_url}, quality: {quality_key}")
@@ -737,7 +740,7 @@ def save_to_playlist_cache(playlist_url: str, quality_key: str, video_indices: l
                 pairs = [(i, str(m)) for i, m in zip(video_indices, message_ids)]
             for h in hashes:
                 for index, ids in pairs:
-                    values[f"{Config.PLAYLIST_CACHE_DB_PATH}/{h}/{quality_key}/{encode_playlist_cache_index(index)}"] = ids
+                    values[f"{Config.PLAYLIST_CACHE_DB_PATH}/{h}/{storage_key}/{encode_playlist_cache_index(index)}"] = ids
             # each item is also cached under its own video URL
             for index, ids in pairs:
                 video_url = (video_urls_dict or {}).get(index)
@@ -758,7 +761,8 @@ def remove_playlist_cache_entries(playlist_url: str, quality_key: str, indices) 
     try:
         values = {}
         for h in _playlist_url_hashes(playlist_url):
-            for qk in _expand_quality_keys(quality_key):
+            for qk in ([quality_key] if is_tiktok_quality_url(playlist_url) else _expand_quality_keys(quality_key)):
+                qk = tiktok_cache_key(playlist_url, qk)
                 for index in indices:
                     values[f"{Config.PLAYLIST_CACHE_DB_PATH}/{h}/{qk}/{encode_playlist_cache_index(index)}"] = None
         _write_values(values)
@@ -773,7 +777,8 @@ def get_cached_playlist_message_ids(playlist_url: str, quality_key: str, request
         return {}
     found = {}
     try:
-        quality_keys = _expand_quality_keys(quality_key)
+        quality_keys = [tiktok_cache_key(playlist_url, qk) for qk in
+                        ([quality_key] if is_tiktok_quality_url(playlist_url) else _expand_quality_keys(quality_key))]
         for h in _playlist_url_hashes(playlist_url):
             node = _read_node(["bot", "video_cache", "playlists", h])
             if not node:
@@ -821,7 +826,7 @@ def get_cached_playlist_qualities(playlist_url: str) -> set:
                             firebase_cache.setdefault("bot", {}).setdefault("video_cache", {}).setdefault("playlists", {})[url_hash] = val
                 except Exception as e:
                     logger.warning(f"get_cached_playlist_qualities: error checking Firebase for hash {url_hash}: {e}")
-        return all_qualities
+        return tiktok_visible_cache_keys(playlist_url, all_qualities)
     except Exception as e:
         logger.error(f"Failed to get cached playlist qualities: {e}")
         return set()
@@ -840,7 +845,7 @@ def get_cached_qualities(url: str) -> set:
             data = _read_node(["bot", "video_cache", url_hash])
             if isinstance(data, dict):
                 qualities.update(k for k, v in data.items() if v and not isinstance(v, (dict, list)))
-        return qualities
+        return tiktok_visible_cache_keys(url, qualities)
     except Exception as e:
         logger.error(f"Failed to get cached qualities: {e}")
         return set()
@@ -852,7 +857,8 @@ def get_cached_playlist_count(playlist_url: str, quality_key: str, indices: list
         if indices is not None:
             return len(get_cached_playlist_message_ids(playlist_url, quality_key, indices))
         found = set()
-        quality_keys = _expand_quality_keys(quality_key)
+        quality_keys = [tiktok_cache_key(playlist_url, qk) for qk in
+                        ([quality_key] if is_tiktok_quality_url(playlist_url) else _expand_quality_keys(quality_key))]
         for h in _playlist_url_hashes(playlist_url):
             node = _read_node(["bot", "video_cache", "playlists", h])
             for qk in quality_keys:
@@ -983,8 +989,9 @@ def get_cached_message_ids(url: str, quality_key: str) -> list:
     if not quality_key:
         return None
     try:
+        storage_key = tiktok_cache_key(url, quality_key)
         for url_hash in _video_url_hashes(url):
-            ids = _parse_ids(_node_value(_read_node(["bot", "video_cache", url_hash]), quality_key))
+            ids = _parse_ids(_node_value(_read_node(["bot", "video_cache", url_hash]), storage_key))
             if ids:
                 logger.info(f"[CACHE] hit: url={url}, quality={quality_key}, ids={ids}")
                 return ids

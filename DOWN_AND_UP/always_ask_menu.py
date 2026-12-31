@@ -117,6 +117,7 @@ from URL_PARSERS.playlist_utils import range_count, range_indices, playlist_indi
 from URL_PARSERS.tags import generate_final_tags, extract_url_range_tags
 from URL_PARSERS.youtube import is_youtube_url, youtube_to_piped_url
 from URL_PARSERS.tiktok import is_tiktok_url
+from HELPERS.tiktok_quality import is_tiktok_quality_url, tiktok_quality_key, tiktok_format_rank
 from URL_PARSERS.normalizer import get_clean_playlist_url
 from URL_PARSERS.embedder import transform_to_embed_url, is_instagram_url, is_twitter_url, is_reddit_url
 from HELPERS.cached_thumbnail import find_cached_thumbnail
@@ -891,6 +892,7 @@ def save_ask_info(user_id, url, info, download_dir=None):
         logger.debug(f"Not caching extraction error for {url}: {info.get('error')}")
         return
     try:
+        import time as _cache_time
         # Use stored download directory if not provided
         if download_dir is None:
             download_dir = get_user_download_dir(user_id)
@@ -906,7 +908,8 @@ def save_ask_info(user_id, url, info, download_dir=None):
                 "title": info.get("title"),
                 "id": info.get("id"),
                 "formats": _json_safe_formats(info.get("formats")),
-                "duration": info.get("duration")
+                "duration": info.get("duration"),
+                "tiktok_fetched_at": _cache_time.time()
             }
             atomic_write_json(download_ask_file, data, ensure_ascii=False, indent=2)
             logger.info(f"Created ask_formats.json in download directory: {download_ask_file}")
@@ -921,7 +924,8 @@ def save_ask_info(user_id, url, info, download_dir=None):
                 "title": info.get("title"),
                 "id": info.get("id"),
                 "formats": _json_safe_formats(info.get("formats")),
-                "duration": info.get("duration")
+                "duration": info.get("duration"),
+                "tiktok_fetched_at": _cache_time.time()
             }
             atomic_write_json(path, data, ensure_ascii=False, indent=2)
             logger.info(f"Created ask_formats.json in user directory: {path}")
@@ -1663,6 +1667,8 @@ def load_trim_sections(user_id, url, clear_after_use=False):
 
 def load_ask_info(user_id, url):
     try:
+        import time as _cache_time
+        from HELPERS.tiktok_quality import tiktok_metadata_is_fresh
         # First try to find ask_formats.json in download directory
         download_dir = get_user_download_dir(user_id)
         if download_dir and os.path.exists(download_dir):
@@ -1672,7 +1678,8 @@ def load_ask_info(user_id, url):
                     data = json.load(f)
                 logger.info(f"Using ask_formats.json from download directory: {download_cache_file}")
                 cached = data.get(url)
-                return cached if isinstance(cached, dict) and not _is_error_info(cached) else None
+                return cached if (isinstance(cached, dict) and not _is_error_info(cached)
+                                 and tiktok_metadata_is_fresh(url, cached, _cache_time.time())) else None
         
         # Fallback to user root directory
         path = _ask_cache_path(user_id)
@@ -1682,7 +1689,8 @@ def load_ask_info(user_id, url):
             logger.info(f"Using ask_formats.json from user directory: {path}")
             cached = data.get(url)
             # Error dicts cached by older versions must not mask a fresh extraction
-            return cached if isinstance(cached, dict) and not _is_error_info(cached) else None
+            return cached if (isinstance(cached, dict) and not _is_error_info(cached)
+                                 and tiktok_metadata_is_fresh(url, cached, _cache_time.time())) else None
     except Exception as e:
         logger.warning(f"Failed to load ask_formats.json: {e}")
         return None
@@ -3749,7 +3757,7 @@ def askq_callback(app, callback_query):
             used_quality_key = data
             
             # If there is no cache for the selected quality, try fallback to best
-            if not cached_videos and data != "best":
+            if not cached_videos and data != "best" and not is_tiktok_quality_url(url):
                 logger.info(f"{LoggerMsg.ALWAYS_ASK_NO_CACHE_FOR_QUALITY_KEY_LOG_MSG}={data}, trying fallback to best")
                 best_cached = get_cached_playlist_message_ids(get_clean_playlist_url(url), _user_cache_key(user_id, "best"), requested_indices)
                 if best_cached:
@@ -5931,9 +5939,12 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
             # --- Non-YouTube: build quality map from actual formats (VK, PH etc.) ---
             import re as _re
             quality_map = {}  # quality_key -> best candidate dict
+            tiktok_menu = is_tiktok_quality_url(url)
 
             def infer_quality_key(f):
                 messages = safe_get_messages(message.chat.id)
+                if tiktok_menu:
+                    return tiktok_quality_key(f)
                 w = f.get('width')
                 h = f.get('height')
                 if w and h:
@@ -6143,14 +6154,16 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                     if user_fixed_format == 'asf' and ext != 'asf':
                         continue
                 
-                # Filter by selected codec
+                # TikTok's HD variants may be HEVC-only; use codec as a
+                # preference at the same resolution/FPS, not an exclusion.
                 vcodec = f.get('vcodec') or ''
-                if sel_codec == 'avc1' and 'avc1' not in vcodec:
-                    continue
-                if sel_codec == 'av01' and not vcodec.startswith('av01'):
-                    continue
-                if sel_codec == 'vp9' and 'vp9' not in vcodec:
-                    continue
+                if not tiktok_menu:
+                    if sel_codec == 'avc1' and 'avc1' not in vcodec:
+                        continue
+                    if sel_codec == 'av01' and not vcodec.startswith('av01'):
+                        continue
+                    if sel_codec == 'vp9' and 'vp9' not in vcodec:
+                        continue
                 
                 # Filter by selected extension
                 ext = f.get('ext') or ''
@@ -6184,11 +6197,16 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                     'format_id': f.get('format_id') or '',
                     'protocol': f.get('protocol') or '',
                     'filesize_str': f.get('filesize_str') or '',  # Capture human-readable size like "624KB"
+                    'fps': f.get('fps'),
+                    'rank': tiktok_format_rank(f, sel_codec) if tiktok_menu else (),
                 }
 
                 prev = quality_map.get(qk)
                 if not prev:
                     quality_map[qk] = candidate
+                elif tiktok_menu:
+                    if candidate['rank'] > prev['rank']:
+                        quality_map[qk] = candidate
                 else:
                     # Prefer entries with known resolution/size; then prefer non-manifest; then larger size
                     prev_has_dims = bool(prev.get('w')) and bool(prev.get('h'))
@@ -6229,7 +6247,11 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                         if w and h:
                             # Find the best quality for this resolution
                             res_key = f"{w}x{h}"
-                            if res_key not in resolution_groups or (f.get('filesize') or 0) > (resolution_groups[res_key].get('filesize') or 0):
+                            previous = resolution_groups.get(res_key)
+                            if previous is None or (
+                                tiktok_format_rank(f, sel_codec) > tiktok_format_rank(previous, sel_codec)
+                                if tiktok_menu else (f.get('filesize') or 0) > (previous.get('filesize') or 0)
+                            ):
                                 resolution_groups[res_key] = f
                     
                     # Convert resolution groups to quality keys
@@ -6237,9 +6259,12 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                         w, h = f.get('width', 0), f.get('height', 0)
                         if w and h:
                             # Use the existing quality mapping function for consistency
-                            qk = get_quality_by_min_side(w, h)
+                            qk = tiktok_quality_key(f) if tiktok_menu else get_quality_by_min_side(w, h)
+                            if not qk:
+                                continue
                             
-                            if qk not in quality_map:
+                            rank = tiktok_format_rank(f, sel_codec) if tiktok_menu else ()
+                            if qk not in quality_map or (tiktok_menu and rank > quality_map[qk]['rank']):
                                 quality_map[qk] = {
                                     'w': w,
                                     'h': h,
@@ -6247,6 +6272,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                                     'format_id': f.get('format_id') or '',
                                     'protocol': f.get('protocol') or '',
                                     'filesize_str': f.get('filesize_str') or '',
+                                    'fps': f.get('fps'),
+                                    'rank': rank,
                                 }
             
             table_lines = []
@@ -6256,6 +6283,8 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
                 found_quality_keys.add(quality_key)
                 size_str = f"{round(size_val/1024, 1)}GB" if size_val and size_val >= 1024 else (f"{size_val}MB" if size_val else '—')
                 dim_str = f" ({w}×{h})" if w and h else ''
+                if tiktok_menu and isinstance(entry.get('fps'), (int, float)) and entry['fps'] > 0:
+                    dim_str += f" {entry['fps']:g} fps"
                 scissors = ""
                 if get_user_split_size(user_id) and size_val:
                     video_bytes = size_val * 1024 * 1024
