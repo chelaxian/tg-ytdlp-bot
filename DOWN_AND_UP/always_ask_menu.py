@@ -3405,7 +3405,7 @@ def askq_callback(app, callback_query):
                             cached_data = json.load(f)
                             format_lines = cached_data.get('formats', [])
                             if format_lines:
-                                show_formats_from_cache(app, callback_query, format_lines, page, url)
+                                show_formats_from_cache(app, callback_query, format_lines, page, url, cached_title=cached_data.get('title'))
                                 return
                     except Exception:
                         pass
@@ -4437,7 +4437,7 @@ def show_other_qualities_menu(app, callback_query, page=0):
                     if format_lines:
                         # Show cached formats immediately
                         logger.info(f"Using cached formats for page {page + 1}, {len(format_lines)} formats found")
-                        show_formats_from_cache(app, callback_query, format_lines, page, url)
+                        show_formats_from_cache(app, callback_query, format_lines, page, url, cached_title=cached_data.get('title'))
                         return
             except Exception as e:
                 logger.warning(f"Failed to read cache file {cache_file}: {e}")
@@ -4486,18 +4486,20 @@ def show_other_qualities_menu(app, callback_query, page=0):
     original_text = original_message.text or original_message.caption or ""
     is_playlist = is_playlist_with_range(original_text)
     
-    # Get video title for caption - try cached info first
+    # Reuse a successful extraction for both title and formats in this request.
+    # Keep the existing retry path if the first extraction fails.
+    extracted_info = None
     try:
         cached_info = load_ask_info(user_id, url)
         if cached_info:
-            title = cached_info.get('title', 'Video')
-            video_title = title
-            logger.info(f"✅ [OPTIMIZATION] Using cached title for caption")
+            video_title = cached_info.get('title') or safe_get_messages(user_id).ALWAYS_ASK_VIDEO_TITLE_MSG
+            logger.info("✅ [OPTIMIZATION] Using cached title for caption")
         else:
             info = get_video_formats(url, user_id, cookies_already_checked=True)
-            title = info.get('title', 'Video')
-            video_title = title
-            logger.info(f"⚠️ [OPTIMIZATION] Had to fetch video info for title")
+            if isinstance(info, dict) and 'error' not in info and info.get('formats'):
+                extracted_info = info
+            video_title = info.get('title') or safe_get_messages(user_id).ALWAYS_ASK_VIDEO_TITLE_MSG
+            logger.info("⚠️ [OPTIMIZATION] Had to fetch video info for title")
     except Exception:
         video_title = safe_get_messages(user_id).ALWAYS_ASK_VIDEO_TITLE_MSG
     
@@ -4544,7 +4546,9 @@ def show_other_qualities_menu(app, callback_query, page=0):
             # Use Python API (get_video_formats) - same engine as Always Ask Menu
             logger.info(f"Getting formats via Python API for URL: {url}")
             try:
-                info = get_video_formats(url, user_id, cookies_already_checked=True)
+                info = extracted_info
+                if info is None:
+                    info = get_video_formats(url, user_id, cookies_already_checked=True)
                 if info and isinstance(info, dict) and 'error' not in info:
                     formats = info.get('formats', [])
                     for fmt in formats:
@@ -4609,6 +4613,7 @@ def show_other_qualities_menu(app, callback_query, page=0):
                     cache_data = {
                         'url': url,
                         'timestamp': datetime.now().isoformat(),
+                        'title': info.get('title') or video_title,
                         'formats': format_lines
                     }
                     from HELPERS.filesystem_hlp import atomic_write_json
@@ -4729,27 +4734,24 @@ def show_other_qualities_menu(app, callback_query, page=0):
         except Exception:
             pass
 
-def show_formats_from_cache(app, callback_query, format_lines, page, url):
+def show_formats_from_cache(app, callback_query, format_lines, page, url, cached_title=None):
     messages = safe_get_messages(callback_query.from_user.id)
     """Show formats from cached data for fast navigation"""
     from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
     user_id = callback_query.from_user.id
     logger.info(f"Showing formats from cache for user {user_id}, page {page}, {len(format_lines)} formats")
     
-    # Get video title for caption - try cached info first
-    try:
-        cached_info = load_ask_info(user_id, url)
-        if cached_info:
-            title = cached_info.get('title', 'Video')
-            video_title = title
-            logger.info(f"✅ [OPTIMIZATION] Using cached title for caption")
-        else:
-            info = get_video_formats(url, user_id, cookies_already_checked=True)
-            title = info.get('title', 'Video')
-            video_title = title
-            logger.info(f"⚠️ [OPTIMIZATION] Had to fetch video info for title")
-    except Exception:
-        video_title = safe_get_messages(user_id).ALWAYS_ASK_VIDEO_TITLE_MSG
+    # Never call the extractor merely to redraw a cached page. New cache
+    # files carry the title; legacy files can use the separate info cache
+    # or a localized fallback if that cache is missing/corrupt.
+    video_title = cached_title
+    if not video_title:
+        try:
+            cached_info = load_ask_info(user_id, url)
+            video_title = cached_info.get('title') if isinstance(cached_info, dict) else None
+        except Exception:
+            pass
+    video_title = video_title or messages.ALWAYS_ASK_VIDEO_TITLE_MSG
     
     # Form caption
     cap = f"<b>{video_title}</b>\n"
