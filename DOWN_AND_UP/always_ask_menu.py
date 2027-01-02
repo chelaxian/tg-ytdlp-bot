@@ -5296,6 +5296,10 @@ def ask_quality_menu(app, message, url, tags, playlist_start_index=1, cb=None, d
     proc_msg = None
     # Defensive init to avoid UnboundLocalError in rare branches
     action_buttons = []
+    # Bind before the main try/except: the cached-qualities fallback in the
+    # handler receives playlist_range, but it is assigned only after the
+    # processing-message send (USER_IS_BLOCKED -> UnboundLocalError, 2027-01-02).
+    playlist_range = None
     
     # Create download directory if not provided
     if download_dir is None:
